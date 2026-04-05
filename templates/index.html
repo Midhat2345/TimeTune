@@ -1,0 +1,1583 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TimeTune — Timetable Generator</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=Outfit:wght@500;600;700&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --blue-950: #0c1929;
+            --blue-900: #172554;
+            --blue-800: #1e40af;
+            --blue-700: #1d4ed8;
+            --blue-600: #2563eb;
+            --blue-500: #3b82f6;
+            --blue-200: #bfdbfe;
+            --blue-100: #dbeafe;
+            --blue-50: #eff6ff;
+            --white: #ffffff;
+            --muted: #64748b;
+            --border: rgba(37, 99, 235, 0.14);
+            --shadow: 0 4px 24px rgba(15, 23, 42, 0.06);
+            --shadow-lg: 0 25px 50px -12px rgba(15, 23, 42, 0.15);
+            --radius: 16px;
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: "DM Sans", system-ui, sans-serif;
+            background:
+                radial-gradient(ellipse 900px 480px at 20% -20%, rgba(99, 102, 241, 0.11), transparent 55%),
+                radial-gradient(ellipse 700px 400px at 95% 10%, rgba(37, 99, 235, 0.14), transparent 50%),
+                radial-gradient(ellipse 500px 360px at 50% 100%, rgba(14, 165, 233, 0.08), transparent 55%),
+                linear-gradient(165deg, #f8fafc 0%, #f1f5f9 38%, #eff6ff 100%);
+            min-height: 100vh;
+            padding: clamp(16px, 4vw, 36px);
+            color: var(--blue-950);
+        }
+
+        body::after {
+            content: "";
+            position: fixed;
+            inset: 0;
+            background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
+            pointer-events: none;
+            z-index: 0;
+        }
+
+        .shell, .container { position: relative; z-index: 1; }
+
+        .shell {
+            max-width: 1100px;
+            margin: 0 auto;
+        }
+
+        .container {
+            background: rgba(255, 255, 255, 0.92);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border-radius: 28px;
+            box-shadow:
+                var(--shadow-lg),
+                0 0 0 1px rgba(255, 255, 255, 0.6) inset;
+            overflow: hidden;
+            border: 1px solid rgba(255, 255, 255, 0.65);
+        }
+
+        .header {
+            position: relative;
+            padding: 2.85rem 2rem 2.6rem;
+            text-align: center;
+            color: var(--white);
+            background:
+                linear-gradient(145deg, rgba(255,255,255,0.15) 0%, transparent 42%),
+                linear-gradient(125deg, #0f172a 0%, #1e3a8a 28%, #2563eb 55%, #38bdf8 100%);
+        }
+
+        .header::before {
+            content: "";
+            position: absolute;
+            inset: 0;
+            background: url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23ffffff' fill-opacity='0.07'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
+            opacity: 0.95;
+            pointer-events: none;
+        }
+
+        .header__brand {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.65rem;
+            flex-wrap: wrap;
+            justify-content: center;
+            margin-bottom: 0.5rem;
+        }
+
+        .header__badge {
+            font-size: 0.65rem;
+            font-weight: 700;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            padding: 0.28rem 0.55rem;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.18);
+            border: 1px solid rgba(255, 255, 255, 0.35);
+        }
+
+        .header h1 {
+            font-family: "Syne", "Outfit", sans-serif;
+            font-size: clamp(1.85rem, 4.2vw, 2.55rem);
+            font-weight: 800;
+            letter-spacing: -0.03em;
+            margin: 0;
+            position: relative;
+            line-height: 1.1;
+        }
+
+        .header .tagline {
+            font-size: 1.02rem;
+            opacity: 0.94;
+            font-weight: 500;
+            position: relative;
+            max-width: 28rem;
+            margin: 0 auto;
+            line-height: 1.45;
+        }
+
+        .content {
+            padding: 2rem 2rem 2.5rem;
+        }
+
+        .step {
+            margin-bottom: 1.5rem;
+            padding: 1.55rem 1.6rem 1.65rem;
+            background: linear-gradient(165deg, rgba(255, 255, 255, 0.97) 0%, rgba(239, 246, 255, 0.65) 100%);
+            border: 1px solid rgba(37, 99, 235, 0.1);
+            border-radius: var(--radius);
+            transition: box-shadow 0.3s ease, border-color 0.3s ease, transform 0.25s ease;
+        }
+
+        .step:hover {
+            border-color: rgba(37, 99, 235, 0.22);
+            box-shadow: 0 12px 40px rgba(15, 23, 42, 0.07);
+            transform: translateY(-1px);
+        }
+
+        .step-title {
+            font-family: "Syne", "Outfit", sans-serif;
+            font-size: 1.15rem;
+            font-weight: 700;
+            color: var(--blue-900);
+            margin-bottom: 1rem;
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            letter-spacing: -0.02em;
+        }
+
+        .step-number {
+            flex-shrink: 0;
+            width: 32px;
+            height: 32px;
+            border-radius: 10px;
+            background: linear-gradient(145deg, var(--blue-600), var(--blue-800));
+            color: var(--white);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.9rem;
+            font-weight: 700;
+            box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
+        }
+
+        .hint {
+            color: var(--muted);
+            font-size: 0.92rem;
+            line-height: 1.55;
+            margin-bottom: 1rem;
+        }
+
+        .hint strong { color: var(--blue-800); }
+
+        .hint code {
+            font-size: 0.88em;
+            background: var(--blue-100);
+            color: var(--blue-800);
+            padding: 0.12rem 0.4rem;
+            border-radius: 6px;
+            font-family: ui-monospace, monospace;
+        }
+
+        .excel-note {
+            margin-top: 1rem;
+            padding: 1rem 1.15rem;
+            border-radius: 12px;
+            background: var(--white);
+            border: 1px solid var(--border);
+            border-left: 4px solid var(--blue-600);
+            font-size: 0.9rem;
+            line-height: 1.55;
+            color: var(--muted);
+        }
+
+        .excel-note svg {
+            vertical-align: -3px;
+            margin-right: 6px;
+            opacity: 0.85;
+        }
+
+        .form-group { margin-bottom: 1rem; }
+
+        label {
+            display: block;
+            margin-bottom: 0.45rem;
+            font-weight: 600;
+            font-size: 0.88rem;
+            color: var(--blue-900);
+            letter-spacing: 0.01em;
+        }
+
+        .file-drop {
+            position: relative;
+            padding: 1.35rem 1.25rem;
+            border-radius: 14px;
+            border: 2px dashed rgba(37, 99, 235, 0.28);
+            background: linear-gradient(180deg, rgba(255,255,255,0.9), rgba(239,246,255,0.5));
+            transition: border-color 0.25s, background 0.25s, box-shadow 0.25s;
+        }
+
+        .file-drop:focus-within {
+            border-color: var(--blue-500);
+            box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.12);
+            background: rgba(255, 255, 255, 0.98);
+        }
+
+        .file-drop input[type="file"] {
+            width: 100%;
+            padding: 0.5rem 0;
+            border: none;
+            background: transparent;
+            font-size: 0.9rem;
+            cursor: pointer;
+        }
+
+        .file-drop input[type="file"]::file-selector-button {
+            margin-right: 0.75rem;
+            padding: 0.5rem 1rem;
+            border-radius: 8px;
+            border: 1px solid rgba(37, 99, 235, 0.35);
+            background: var(--white);
+            color: var(--blue-800);
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+        }
+
+        input[type="text"],
+        input[type="number"],
+        select {
+            width: 100%;
+            padding: 0.72rem 0.95rem;
+            border: 1px solid rgba(37, 99, 235, 0.22);
+            border-radius: 10px;
+            font-size: 0.95rem;
+            font-family: inherit;
+            background: var(--white);
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+
+        input:focus,
+        select:focus {
+            outline: none;
+            border-color: var(--blue-500);
+            box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+        }
+
+        .btn {
+            background: linear-gradient(135deg, var(--blue-700), var(--blue-600));
+            color: var(--white);
+            padding: 0.72rem 1.5rem;
+            border: none;
+            border-radius: 10px;
+            font-size: 0.95rem;
+            font-weight: 600;
+            font-family: inherit;
+            cursor: pointer;
+            transition: transform 0.15s, box-shadow 0.2s;
+            box-shadow: 0 4px 14px rgba(37, 99, 235, 0.35);
+        }
+
+        .btn:hover:not(:disabled) {
+            transform: translateY(-1px);
+            box-shadow: 0 8px 22px rgba(37, 99, 235, 0.38);
+        }
+
+        .btn:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+            box-shadow: none;
+        }
+
+        .btn-secondary {
+            background: var(--white);
+            color: var(--blue-800);
+            border: 1px solid rgba(37, 99, 235, 0.35);
+            box-shadow: none;
+        }
+
+        .btn-secondary:hover:not(:disabled) {
+            background: var(--blue-50);
+        }
+
+        .btn-success {
+            background: linear-gradient(135deg, #059669, #10b981);
+            box-shadow: 0 4px 14px rgba(5, 150, 105, 0.35);
+        }
+
+        .btn-analytics {
+            background: linear-gradient(135deg, #4f46e5, #6366f1);
+            box-shadow: 0 4px 14px rgba(79, 70, 229, 0.35);
+        }
+
+        .btn-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.65rem;
+            align-items: center;
+        }
+
+        .subcard {
+            margin-top: 1.25rem;
+            padding: 1.15rem 1.2rem;
+            border-radius: 14px;
+            border: 1px dashed rgba(37, 99, 235, 0.28);
+            background: rgba(255, 255, 255, 0.85);
+        }
+
+        .subcard > label:first-child {
+            font-family: "Outfit", sans-serif;
+            font-size: 1.02rem;
+            color: var(--blue-900);
+        }
+
+        .dynamic-inputs { margin-top: 0.85rem; }
+
+        .input-row {
+            display: flex;
+            gap: 0.65rem;
+            margin-bottom: 0.55rem;
+            align-items: stretch;
+            flex-wrap: wrap;
+        }
+
+        .input-row input,
+        .input-row select {
+            flex: 1;
+            min-width: 120px;
+        }
+
+        .manual-slot-card {
+            position: relative;
+            margin-bottom: 0.85rem;
+            padding: 1rem 1rem 1rem 1rem;
+            border-radius: 12px;
+            background: var(--white);
+            border: 1px solid var(--border);
+            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+        }
+
+        .manual-slot-card__head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 0.65rem;
+        }
+
+        .manual-slot-card__title {
+            font-size: 0.78rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--blue-600);
+        }
+
+        .manual-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 0.55rem 0.65rem;
+        }
+
+        .manual-grid .span-2 { grid-column: span 2; }
+
+        @media (max-width: 720px) {
+            .manual-grid {
+                grid-template-columns: 1fr;
+            }
+            .manual-grid .span-2 { grid-column: span 1; }
+        }
+
+        .remove-btn {
+            background: #fef2f2;
+            color: #b91c1c;
+            border: 1px solid #fecaca;
+            padding: 0.4rem 0.65rem;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 1rem;
+            line-height: 1;
+            font-weight: 700;
+        }
+
+        .remove-btn:hover { background: #fee2e2; }
+
+        .progress {
+            width: 100%;
+            height: 8px;
+            background: var(--blue-100);
+            border-radius: 999px;
+            overflow: hidden;
+            margin: 1rem 0;
+        }
+
+        .progress-bar {
+            height: 100%;
+            background: linear-gradient(90deg, var(--blue-700), var(--blue-500));
+            width: 0%;
+            transition: width 0.3s ease;
+        }
+
+        .eta-card {
+            display: flex;
+            gap: 1rem;
+            align-items: flex-start;
+            margin-top: 1rem;
+            padding: 1.1rem 1.2rem;
+            border-radius: 14px;
+            background: linear-gradient(135deg, rgba(255,255,255,0.95) 0%, rgba(219,234,254,0.45) 100%);
+            border: 1px solid rgba(37, 99, 235, 0.18);
+            box-shadow: 0 8px 28px rgba(15, 23, 42, 0.06);
+        }
+
+        .eta-card__icon {
+            flex-shrink: 0;
+            width: 44px;
+            height: 44px;
+            border-radius: 12px;
+            background: linear-gradient(145deg, var(--blue-600), var(--blue-800));
+            color: #fff;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.25rem;
+            box-shadow: 0 6px 16px rgba(37, 99, 235, 0.35);
+        }
+
+        .eta-card__title {
+            font-family: "Syne", sans-serif;
+            font-size: 0.72rem;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.1em;
+            color: var(--blue-600);
+            margin-bottom: 0.2rem;
+        }
+
+        .eta-card__range {
+            font-family: "Syne", sans-serif;
+            font-size: 1.35rem;
+            font-weight: 800;
+            color: var(--blue-900);
+            letter-spacing: -0.02em;
+            line-height: 1.2;
+        }
+
+        .eta-card__meta {
+            font-size: 0.82rem;
+            color: var(--muted);
+            margin-top: 0.35rem;
+            line-height: 1.45;
+        }
+
+        .eta-card--compact { margin-top: 0; padding: 0.95rem 1.1rem; }
+        .eta-card--compact .eta-card__range { font-size: 1.1rem; }
+
+        .results {
+            margin-top: 1.75rem;
+            padding: 1.6rem;
+            background: linear-gradient(165deg, rgba(239,246,255,0.9) 0%, rgba(255,255,255,0.98) 55%);
+            border: 1px solid rgba(37, 99, 235, 0.14);
+            border-radius: var(--radius);
+            display: none;
+            box-shadow: 0 16px 48px rgba(15, 23, 42, 0.08);
+        }
+
+        .results h3 {
+            font-family: "Syne", sans-serif;
+            font-size: 1.28rem;
+            font-weight: 800;
+            color: var(--blue-900);
+            margin-bottom: 1rem;
+            letter-spacing: -0.02em;
+        }
+
+        .app-footer {
+            text-align: center;
+            margin-top: 1.75rem;
+            padding: 0 0.5rem 0.5rem;
+            font-size: 0.8rem;
+            color: var(--muted);
+        }
+
+        .result-tabs {
+            display: flex;
+            gap: 0.4rem;
+            margin-bottom: 1rem;
+            padding: 4px;
+            background: var(--blue-100);
+            border-radius: 12px;
+            width: fit-content;
+        }
+
+        .tab-btn {
+            border: none;
+            background: transparent;
+            color: var(--muted);
+            padding: 0.45rem 1rem;
+            border-radius: 9px;
+            cursor: pointer;
+            font-weight: 600;
+            font-family: inherit;
+            font-size: 0.9rem;
+            transition: background 0.2s, color 0.2s;
+        }
+
+        .tab-btn.active {
+            background: var(--white);
+            color: var(--blue-800);
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+        }
+
+        .tab-panel { display: none; }
+        .tab-panel.active { display: block; }
+
+        .chart-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+            gap: 1rem;
+            margin-top: 1rem;
+        }
+
+        .chart-card {
+            background: var(--white);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 0.75rem;
+            min-height: 280px;
+            display: flex;
+            align-items: stretch;
+        }
+
+        .chart-card canvas {
+            width: 100% !important;
+            height: 250px !important;
+        }
+
+        .filter-row {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            flex-wrap: wrap;
+        }
+
+        .alert {
+            padding: 1rem 2.5rem 1rem 1rem;
+            border-radius: 12px;
+            margin-bottom: 1rem;
+            position: relative;
+            font-size: 0.92rem;
+            line-height: 1.5;
+        }
+
+        .alert-success {
+            background: #ecfdf5;
+            color: #065f46;
+            border: 1px solid #a7f3d0;
+        }
+
+        .alert-error {
+            background: #fef2f2;
+            color: #991b1b;
+            border: 1px solid #fecaca;
+        }
+
+        .alert-close {
+            position: absolute;
+            right: 10px;
+            top: 10px;
+            background: none;
+            border: none;
+            font-size: 1.2rem;
+            cursor: pointer;
+            opacity: 0.6;
+        }
+
+        .timetable-preview {
+            max-height: 420px;
+            overflow-y: auto;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            margin-top: 0.75rem;
+            background: var(--white);
+        }
+
+        table { width: 100%; border-collapse: collapse; }
+
+        th, td {
+            padding: 0.55rem 0.65rem;
+            text-align: left;
+            border-bottom: 1px solid var(--border);
+            font-size: 0.85rem;
+        }
+
+        th {
+            background: var(--blue-50);
+            font-weight: 600;
+            color: var(--blue-900);
+            position: sticky;
+            top: 0;
+        }
+
+        .loading {
+            display: none;
+            text-align: center;
+            padding: 1.75rem;
+        }
+
+        .spinner {
+            border: 3px solid var(--blue-100);
+            border-top: 3px solid var(--blue-600);
+            border-radius: 50%;
+            width: 38px;
+            height: 38px;
+            animation: spin 0.85s linear infinite;
+            margin: 0 auto 0.75rem;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .preview-heading {
+            font-family: "Syne", sans-serif;
+            font-size: 1rem;
+            font-weight: 700;
+            color: var(--blue-900);
+            margin: 1rem 0 0.5rem;
+        }
+
+        @media (max-width: 768px) {
+            .content { padding: 1.25rem; }
+            .input-row { flex-direction: column; }
+        }
+    </style>
+</head>
+<body>
+    <div class="shell">
+    <div class="container">
+        <div class="header">
+            <div class="header__brand">
+                <span class="header__badge">Scheduler</span>
+                <h1>TimeTune</h1>
+            </div>
+            <p class="tagline">Academic timetables with conflict-aware placement, analytics, and exports</p>
+        </div>
+        
+        <div class="content">
+            <!-- Step 1: Upload Excel File -->
+            <div class="step" id="step1">
+                <div class="step-title">
+                    <span class="step-number">1</span>
+                    Upload Excel File
+                </div>
+                <div class="form-group">
+                    <label for="excel-file">Workbook (.xlsx)</label>
+                    <div class="file-drop">
+                        <input type="file" id="excel-file" accept=".xlsx,.xls" required>
+                    </div>
+                    <small class="hint" style="display: block; margin-top: 0.65rem;">
+                        Use your department workbook (e.g. <code>even_sem_2025_26.xlsx</code>) with sheets <strong>Instructors</strong>, <strong>Sections</strong>, and <strong>Courses</strong>. <strong>FixedDay</strong> on Sheet 1 / Instructors marks days faculty are unavailable (visiting faculty included). After upload you’ll see a <strong>tailored generation-time estimate</strong> for that file.
+                    </small>
+                    <div id="upload-eta" style="display: none;" aria-live="polite"></div>
+                </div>
+                <button class="btn" onclick="uploadFile()">Upload &amp; continue</button>
+                <div class="loading" id="upload-loading">
+                    <div class="spinner"></div>
+                    <p>Uploading file...</p>
+                </div>
+            </div>
+            
+            <!-- Step 2: Configure Classrooms -->
+            <div class="step" id="step2" style="display: none;">
+                <div class="step-title">
+                    <span class="step-number">2</span>
+                    Configure Classrooms
+                </div>
+                <div class="form-group">
+                    <label for="num-classrooms">Number of Classrooms:</label>
+                    <input type="number" id="num-classrooms" min="1" max="20" value="1" onchange="generateClassroomInputs()">
+                </div>
+                <div id="classroom-inputs" class="dynamic-inputs"></div>
+                <button class="btn" onclick="showNextStep(3)">Next →</button>
+            </div>
+            
+            <!-- Step 3: Configure Lab Rooms -->
+            <div class="step" id="step3" style="display: none;">
+                <div class="step-title">
+                    <span class="step-number">3</span>
+                    Configure Lab Rooms
+                </div>
+                <div class="form-group">
+                    <label for="num-labs">Number of Labs:</label>
+                    <input type="number" id="num-labs" min="1" max="10" value="1" onchange="generateLabInputs()">
+                </div>
+                <div id="lab-inputs" class="dynamic-inputs"></div>
+                <button class="btn" onclick="showNextStep(4)">Next →</button>
+            </div>
+            
+            <!-- Step 4: Fixed Slots (Optional) -->
+            <div class="step" id="step4" style="display: none;">
+                <div class="step-title">
+                    <span class="step-number">4</span>
+                    Fixed slots &amp; pre-assigned lectures
+                </div>
+                <p class="hint">
+                    <strong>Fixed slots:</strong> block theory or lab windows per section. Use day + time range, e.g. <code>monday</code> and <code>8:00am-10:00am</code>.
+                </p>
+                <div class="excel-note">
+                    <strong style="color: var(--blue-900);">Faculty off-days from Excel only</strong><br>
+                    Visiting and regular faculty unavailable days are read from <strong>Sheet 1</strong> (first tab) or the <strong>Instructors</strong> sheet: use the <strong>FixedDay</strong> column (comma-separated weekdays such as Tuesday, Thursday). Nothing is entered here for that.
+                </div>
+                <div class="form-group" style="margin-top: 1rem;">
+                    <button class="btn btn-secondary" type="button" onclick="addFixedSlot()">+ Add fixed slot</button>
+                </div>
+                <div id="fixed-slots" class="dynamic-inputs"></div>
+
+                <div class="subcard">
+                    <label>Pre-assigned lectures (up to 4–5 or more)</label>
+                    <p class="hint" style="margin-bottom: 0.75rem;">
+                        Already committed slots (e.g. Monday 1:00pm–2:00pm for a course/section). Hours are subtracted from the course load and shown on the timetable. Click <strong>Add pre-assigned slot</strong> for each row.
+                    </p>
+                    <button class="btn btn-secondary" type="button" onclick="addManualAllocation()">+ Add pre-assigned slot</button>
+                    <div id="manual-allocations" class="dynamic-inputs"></div>
+                </div>
+                <button class="btn" onclick="showNextStep(5)">Next →</button>
+            </div>
+            
+            <!-- Step 5: Generate -->
+            <div class="step" id="step5" style="display: none;">
+                <div class="step-title">
+                    <span class="step-number">5</span>
+                    Generate timetable
+                </div>
+                <p class="hint">
+                    Run the solver, then download <strong>ZIP</strong> (section / faculty / room Excel files) and <strong>PDF</strong> analytics separately.
+                </p>
+                <div id="generate-eta" style="display: none;"></div>
+                <button class="btn" id="generate-btn" onclick="generateTimetable()">
+                    Generate timetable
+                </button>
+                <div class="loading" id="generation-loading">
+                    <div class="spinner"></div>
+                    <p class="hint gen-loading-msg" style="margin-top: 0.5rem;">Building your timetable… Please keep this tab open.</p>
+                </div>
+                <div class="progress" id="progress" style="display: none;">
+                    <div class="progress-bar" id="progress-bar"></div>
+                </div>
+            </div>
+            
+            <!-- Results -->
+            <div class="results" id="results">
+                <h3>Generation results</h3>
+                <div class="result-tabs">
+                    <button class="tab-btn active" id="tab-overview" onclick="switchResultTab('overview')">Overview</button>
+                    <button class="tab-btn" id="tab-analytics" onclick="switchResultTab('analytics')">Analytics</button>
+                </div>
+
+                <div class="tab-panel active" id="panel-overview">
+                    <div id="generation-stats"></div>
+                    <div class="timetable-preview" id="timetable-preview"></div>
+                </div>
+
+                <div class="tab-panel" id="panel-analytics">
+                    <div id="analytics-summary"></div>
+                    <div class="chart-grid">
+                        <div class="chart-card"><canvas id="classroom-util-chart"></canvas></div>
+                        <div class="chart-card"><canvas id="lab-util-chart"></canvas></div>
+                        <div class="chart-card"><canvas id="faculty-load-chart"></canvas></div>
+                        <div class="chart-card"><canvas id="class-type-chart"></canvas></div>
+                        <div class="chart-card"><canvas id="section-filter-day-chart"></canvas></div>
+                    </div>
+                </div>
+                <div class="btn-row" style="margin-top: 1rem;">
+                    <button class="btn btn-success" id="download-btn" onclick="downloadTimetables()" style="display: none;">
+                        Download timetables (ZIP)
+                    </button>
+                    <button class="btn btn-analytics" id="download-analytics-btn" onclick="downloadAnalyticsPdf()" style="display: none;">
+                        Download analytics (PDF)
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+    </div>
+
+    <p class="app-footer">TimeTune · Estimates are approximate; actual time depends on your CPU and constraints.</p>
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script>
+        let uploadedFilePath = '';
+        let sectionsData = [];
+        let progressInterval;
+        let charts = [];
+        /** Set when /generate_timetable succeeds; required for ZIP/PDF when another worker has no LAST_SCHEDULE. */
+        let lastDownloadToken = null;
+        let lastTimeEstimate = null;
+
+        function escapeHtml(s) {
+            if (s == null || s === '') return '';
+            const d = document.createElement('div');
+            d.textContent = s;
+            return d.innerHTML;
+        }
+
+        function formatEtaRange(lo, hi) {
+            lo = Math.max(0, Math.floor(Number(lo) || 0));
+            hi = Math.max(lo, Math.floor(Number(hi) || 0));
+            if (hi < 75) return lo + '–' + hi + ' seconds';
+            const a = Math.max(1, Math.round(lo / 60));
+            const b = Math.max(a, Math.ceil(hi / 60));
+            if (a === b) return 'about ' + a + ' minute' + (a > 1 ? 's' : '');
+            return 'about ' + a + '–' + b + ' minutes';
+        }
+
+        function buildEtaCardHtml(eta, compact) {
+            const range = formatEtaRange(eta.min_seconds, eta.max_seconds);
+            const note = escapeHtml(eta.note || '');
+            const st = eta.schedules_tried != null ? eta.schedules_tried : '—';
+            const cls = compact ? 'eta-card eta-card--compact' : 'eta-card';
+            return '<div class="' + cls + '"><div class="eta-card__icon" aria-hidden="true">⏱</div><div><div class="eta-card__title">Estimated generation time</div><div class="eta-card__range">' + range + '</div><div class="eta-card__meta">' + note + ' · ' + st + ' schedule variant(s). Approximate only.</div></div></div>';
+        }
+
+        function renderUploadEta(eta) {
+            const el = document.getElementById('upload-eta');
+            if (!eta) {
+                el.style.display = 'none';
+                el.innerHTML = '';
+                return;
+            }
+            el.innerHTML = buildEtaCardHtml(eta, false);
+            el.style.display = 'block';
+        }
+
+        function refreshGenerateStepEta() {
+            const wrap = document.getElementById('generate-eta');
+            if (!lastTimeEstimate) {
+                wrap.style.display = 'none';
+                wrap.innerHTML = '';
+                return;
+            }
+            wrap.innerHTML = buildEtaCardHtml(lastTimeEstimate, true);
+            wrap.style.display = 'block';
+        }
+
+        // File Upload
+        async function uploadFile() {
+            const fileInput = document.getElementById('excel-file');
+            const file = fileInput.files[0];
+            
+            if (!file) {
+                showAlert('Please select a file first.', 'error');
+                return;
+            }
+            
+            const formData = new FormData();
+            formData.append('excel_file', file);
+            
+            showLoading('upload-loading', true);
+            
+            try {
+                const response = await fetch('/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                const result = await response.json();
+                
+                if (response.ok) {
+                    uploadedFilePath = result.filepath;
+                    lastTimeEstimate = result.time_estimate || null;
+                    renderUploadEta(lastTimeEstimate);
+                    showAlert('File uploaded successfully!', 'success');
+                    showNextStep(2);
+                    generateClassroomInputs();
+                    generateLabInputs();
+                } else {
+                    showAlert(result.error || 'Upload failed', 'error');
+                }
+            } catch (error) {
+                showAlert('Upload failed: ' + error.message, 'error');
+            } finally {
+                showLoading('upload-loading', false);
+            }
+        }
+
+        // Dynamic Classroom Inputs
+        function generateClassroomInputs() {
+            const num = parseInt(document.getElementById('num-classrooms').value);
+            const container = document.getElementById('classroom-inputs');
+            container.innerHTML = '';
+            
+            for (let i = 1; i <= num; i++) {
+                const div = document.createElement('div');
+                div.className = 'input-row';
+                div.innerHTML = `
+                    <input type="text" placeholder="Classroom ${i} ID (e.g., CR${i})" id="classroom-${i}" required>
+                    <input type="text" placeholder="Available Days" id="classroom-days-${i}" value="Mon,Tue,Wed,Thurs,Fri">
+                `;
+                container.appendChild(div);
+            }
+        }
+
+        // Dynamic Lab Inputs
+        function generateLabInputs() {
+            const num = parseInt(document.getElementById('num-labs').value);
+            const container = document.getElementById('lab-inputs');
+            container.innerHTML = '';
+            
+            for (let i = 1; i <= num; i++) {
+                const div = document.createElement('div');
+                div.className = 'input-row';
+                div.innerHTML = `
+                    <input type="text" placeholder="Lab ${i} ID (e.g., LAB${i})" id="lab-${i}" required>
+                    <input type="text" placeholder="Available Days" id="lab-days-${i}" value="Mon,Tue,Wed,Thurs,Fri">
+                `;
+                container.appendChild(div);
+            }
+        }
+
+        // Fixed Slots
+        function addFixedSlot() {
+            const container = document.getElementById('fixed-slots');
+            const div = document.createElement('div');
+            div.className = 'input-row';
+            div.innerHTML = `
+                <select>
+                    <option value="">Select Section</option>
+                    <option value="all">All Sections</option>
+                    <option value="Elective">Elective</option>
+                    <option value="Honors">Honors</option>
+                </select>
+                <select>
+                    <option value="theory">Theory</option>
+                    <option value="lab">Lab</option>
+                </select>
+                <input type="text" placeholder="Day (e.g., Monday)">
+                <input type="text" placeholder="Time Range (e.g., 8:00am-10:00am)">
+                <button type="button" class="remove-btn" onclick="this.parentElement.remove()">×</button>
+            `;
+            container.appendChild(div);
+        }
+
+        function addManualAllocation() {
+            const container = document.getElementById('manual-allocations');
+            const n = container.querySelectorAll('.manual-slot-card').length + 1;
+            const div = document.createElement('div');
+            div.className = 'manual-slot-card';
+            div.innerHTML = `
+                <div class="manual-slot-card__head">
+                    <span class="manual-slot-card__title">Pre-assigned slot #${n}</span>
+                    <button type="button" class="remove-btn" title="Remove" aria-label="Remove slot" onclick="this.closest('.manual-slot-card').remove()">×</button>
+                </div>
+                <div class="manual-grid">
+                    <input type="text" placeholder="Instructor ID (e.g. I3)" />
+                    <input type="text" placeholder="Course ID (from Excel)" />
+                    <input type="text" placeholder="Section ID" />
+                    <input type="text" placeholder="Day (e.g. Monday)" />
+                    <input type="text" class="span-2" placeholder="Time range (e.g. 1:00pm-2:00pm)" />
+                    <input type="number" min="1" value="1" placeholder="Hours to subtract" title="Hours to subtract from course" />
+                </div>
+            `;
+            container.appendChild(div);
+        }
+
+        // Show Next Step
+        function showNextStep(stepNum) {
+            document.getElementById(`step${stepNum}`).style.display = 'block';
+            if (stepNum === 5) refreshGenerateStepEta();
+            setTimeout(() => {
+                document.getElementById(`step${stepNum}`).scrollIntoView({ 
+                    behavior: 'smooth',
+                    block: 'start'
+                });
+            }, 100);
+        }
+
+        // Generate Timetable
+        async function generateTimetable() {
+            if (!uploadedFilePath) {
+                showAlert('Please upload an Excel file first.', 'error');
+                return;
+            }
+            
+            // Validate inputs
+            if (!validateInputs()) {
+                return;
+            }
+            
+            // Collect form data
+            const data = {
+                excel_path: uploadedFilePath,
+                classrooms: collectClassrooms(),
+                lab_rooms: collectLabRooms(),
+                fixed_slots: collectFixedSlots(),
+                manual_allocations: collectManualAllocations()
+            };
+            
+            // Show loading
+            showLoading('generation-loading', true);
+            document.getElementById('generate-btn').disabled = true;
+
+            const msgEl = document.querySelector('.gen-loading-msg');
+            if (msgEl) {
+                if (lastTimeEstimate) {
+                    msgEl.innerHTML = 'Running scheduler… Expected roughly <strong>' + formatEtaRange(lastTimeEstimate.min_seconds, lastTimeEstimate.max_seconds) + '</strong> — large files can take longer. <strong>Do not close this tab</strong> until it finishes.';
+                } else {
+                    msgEl.innerHTML = 'Running scheduler… This can take from under a minute to <strong>many minutes</strong> for big workbooks. <strong>Do not close this tab</strong> until it finishes.';
+                }
+            }
+
+            try {
+                const response = await fetch('/generate_timetable', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify(data)
+                });
+
+                let result;
+                const ct = response.headers.get('content-type') || '';
+                if (ct.includes('application/json')) {
+                    try {
+                        result = await response.json();
+                    } catch (parseErr) {
+                        showAlert('Could not read server response (response too large or corrupted). Check the terminal where Flask is running.', 'error');
+                        return;
+                    }
+                } else {
+                    const text = await response.text();
+                    showAlert(
+                        response.status >= 500
+                            ? 'Server or proxy error while generating (often a timeout). Try again, or run the app locally and watch the terminal for errors.'
+                            : (text.slice(0, 200) || 'Unexpected response from server.'),
+                        'error'
+                    );
+                    return;
+                }
+                
+                if (response.ok) {
+                    lastDownloadToken = result.download_token || null;
+                    displayResults(result.data);
+                    const sec = result.data && result.data.stats && result.data.stats.generation_seconds;
+                    const msg = sec != null
+                        ? `Timetable generated in ${sec}s. Use the two download buttons for ZIP timetables and PDF analytics.`
+                        : 'Timetable generated. Use the two download buttons for ZIP timetables and PDF analytics.';
+                    showAlert(msg, 'success');
+                } else {
+                    showAlert(result.error || 'Generation failed', 'error');
+                }
+            } catch (error) {
+                showAlert('Generation failed: ' + error.message, 'error');
+            } finally {
+                showLoading('generation-loading', false);
+                document.getElementById('generate-btn').disabled = false;
+            }
+        }
+
+        // Validation function
+        function validateInputs() {
+            const classrooms = collectClassrooms();
+            const labRooms = collectLabRooms();
+            
+            if (classrooms.length === 0) {
+                showAlert('Please configure at least one classroom.', 'error');
+                return false;
+            }
+            
+            if (labRooms.length === 0) {
+                showAlert('Please configure at least one lab room.', 'error');
+                return false;
+            }
+            
+            // Check if all classroom IDs are filled
+            for (let classroom of classrooms) {
+                if (!classroom.id || classroom.id.trim() === '') {
+                    showAlert('Please fill in all classroom IDs.', 'error');
+                    return false;
+                }
+            }
+            
+            // Check if all lab IDs are filled
+            for (let lab of labRooms) {
+                if (!lab.id || lab.id.trim() === '') {
+                    showAlert('Please fill in all lab room IDs.', 'error');
+                    return false;
+                }
+            }
+            
+            return true;
+        }
+
+        // Collect form data functions
+        function collectClassrooms() {
+            const num = parseInt(document.getElementById('num-classrooms').value);
+            const classrooms = [];
+            
+            for (let i = 1; i <= num; i++) {
+                const id = document.getElementById(`classroom-${i}`).value.trim();
+                const daysStr = document.getElementById(`classroom-days-${i}`).value;
+                const days = daysStr.split(',').map(d => d.trim()).filter(d => d.length > 0);
+                
+                if (id) {
+                    classrooms.push({ 
+                        id: id, 
+                        available_days: days.length > 0 ? days : ['Mon', 'Tue', 'Wed', 'Thurs', 'Fri'] 
+                    });
+                }
+            }
+            
+            return classrooms;
+        }
+
+        function collectLabRooms() {
+            const num = parseInt(document.getElementById('num-labs').value);
+            const labs = [];
+            
+            for (let i = 1; i <= num; i++) {
+                const id = document.getElementById(`lab-${i}`).value.trim();
+                const daysStr = document.getElementById(`lab-days-${i}`).value;
+                const days = daysStr.split(',').map(d => d.trim()).filter(d => d.length > 0);
+                
+                if (id) {
+                    labs.push({ 
+                        id: id, 
+                        available_days: days.length > 0 ? days : ['Mon', 'Tue', 'Wed', 'Thurs', 'Fri']
+                    });
+                }
+            }
+            
+            return labs;
+        }
+
+        function collectFixedSlots() {
+            const container = document.getElementById('fixed-slots');
+            const rows = container.querySelectorAll('.input-row');
+            const fixedSlots = {};
+            
+            rows.forEach(row => {
+                const inputs = row.querySelectorAll('input, select');
+                if (inputs.length >= 4) {
+                    const section = inputs[0].value.trim();
+                    const type = inputs[1].value.trim();
+                    const day = inputs[2].value.trim();
+                    const timeRange = inputs[3].value.trim();
+                    
+                    if (section && type && day && timeRange) {
+                        if (!fixedSlots[section]) {
+                            fixedSlots[section] = [];
+                        }
+                        
+                        fixedSlots[section].push({
+                            type: type,
+                            day: day.toLowerCase(),
+                            time_range: timeRange
+                        });
+                    }
+                }
+            });
+            
+            return fixedSlots;
+        }
+
+        function collectManualAllocations() {
+            const container = document.getElementById('manual-allocations');
+            const rows = container.querySelectorAll('.manual-slot-card');
+            const allocations = [];
+            rows.forEach(row => {
+                const inputs = row.querySelectorAll('.manual-grid input');
+                if (inputs.length < 6) return;
+                const instructorId = inputs[0].value.trim();
+                const courseId = inputs[1].value.trim();
+                const sectionId = inputs[2].value.trim();
+                const day = inputs[3].value.trim();
+                const timeRange = inputs[4].value.trim();
+                const hours = parseInt(inputs[5].value || '1', 10);
+
+                if (instructorId && courseId && sectionId) {
+                    allocations.push({
+                        instructor_id: instructorId,
+                        course_id: courseId,
+                        section_id: sectionId,
+                        day: day.toLowerCase(),
+                        time_range: timeRange,
+                        hours: Number.isFinite(hours) && hours > 0 ? hours : 1
+                    });
+                }
+            });
+            return allocations;
+        }
+
+        // Display Results
+        function displayResults(data) {
+            const statsDiv = document.getElementById('generation-stats');
+            const stats = (data && data.stats) ? data.stats : {};
+            const fitness = typeof stats.fitness === 'number' ? stats.fitness : 0;
+            const fitnessPercent = (fitness * 100).toFixed(1);
+            
+            const genSec = stats.generation_seconds != null ? `<br>⏱ Time: ${stats.generation_seconds}s` : '';
+            statsDiv.innerHTML = `
+                <div class="alert alert-success">
+                    <strong>Generation complete</strong><br>
+                    Total classes: ${stats.total_classes ?? '—'}<br>
+                    Conflicts: ${stats.conflicts ?? '—'}<br>
+                    Fitness score: ${fitnessPercent}%${genSec}
+                </div>
+            `;
+            
+            // Display sample timetable preview
+            const previewDiv = document.getElementById('timetable-preview');
+            let previewHTML = '<h4 class="preview-heading">Sample section timetables</h4>';
+            
+            const sections = (data && data.sections) ? data.sections : {};
+            let sectionCount = 0;
+            for (let sectionId in sections) {
+                if (sectionCount >= 2) break; // Show only first 2 sections
+                
+                const sectionData = sections[sectionId];
+                previewHTML += `<h5 class="preview-heading" style="font-size:0.95rem;margin-top:0.75rem">Section ${sectionId}</h5>`;
+                previewHTML += '<table>';
+                previewHTML += '<thead><tr><th>Time</th><th>Monday</th><th>Tuesday</th><th>Wednesday</th><th>Thursday</th><th>Friday</th></tr></thead>';
+                previewHTML += '<tbody>';
+                
+                const times = Object.keys(sectionData.Monday || {}).sort();
+                times.slice(0, 5).forEach(time => { // Show only first 5 time slots
+                    previewHTML += `<tr>
+                        <td><strong>${time}</strong></td>
+                        <td>${(sectionData.Monday[time] || []).join('<br>')}</td>
+                        <td>${(sectionData.Tuesday[time] || []).join('<br>')}</td>
+                        <td>${(sectionData.Wednesday[time] || []).join('<br>')}</td>
+                        <td>${(sectionData.Thursday[time] || []).join('<br>')}</td>
+                        <td>${(sectionData.Friday[time] || []).join('<br>')}</td>
+                    </tr>`;
+                });
+                
+                previewHTML += '</tbody></table><br>';
+                sectionCount++;
+            }
+            
+            previewHTML += '<p><em>Complete timetables are available in the downloadable ZIP file.</em></p>';
+            previewDiv.innerHTML = previewHTML;
+
+            renderAnalytics(data.analytics || {}, data.sections || {});
+            
+            document.getElementById('results').style.display = 'block';
+            document.getElementById('download-btn').style.display = 'inline-block';
+            document.getElementById('download-analytics-btn').style.display = 'inline-block';
+            
+            // Scroll to results
+            setTimeout(() => {
+                document.getElementById('results').scrollIntoView({ 
+                    behavior: 'smooth',
+                    block: 'start'
+                });
+            }, 100);
+        }
+
+        function switchResultTab(tab) {
+            document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+            document.querySelectorAll('.tab-panel').forEach(panel => panel.classList.remove('active'));
+            document.getElementById(`tab-${tab}`).classList.add('active');
+            document.getElementById(`panel-${tab}`).classList.add('active');
+        }
+
+        function destroyCharts() {
+            charts.forEach(chart => chart.destroy());
+            charts = [];
+        }
+
+        function chartOptions() {
+            return {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { position: 'bottom' } }
+            };
+        }
+
+        function deriveSectionDailyLoadFromSections(sections) {
+            const bySection = {};
+            Object.keys(sections || {}).forEach(sectionId => {
+                const dayMap = sections[sectionId] || {};
+                const dayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+                bySection[sectionId] = dayNames.map(day => {
+                    const slots = dayMap[day] || {};
+                    return Object.keys(slots).reduce((sum, t) => {
+                        const entries = Array.isArray(slots[t]) ? slots[t] : [];
+                        return sum + entries.length;
+                    }, 0);
+                });
+            });
+            return bySection;
+        }
+
+        function renderAnalytics(analytics, sections) {
+            destroyCharts();
+            const summary = analytics.assignment || {};
+            const accuracy = Number(analytics.accuracy_percent || 0).toFixed(2);
+            const summaryDiv = document.getElementById('analytics-summary');
+            summaryDiv.innerHTML = `
+                <div class="alert alert-success">
+                    <strong>Scheduling Accuracy:</strong> ${accuracy}%<br>
+                    Required Slot Hours: ${summary.required_slot_hours || 0}<br>
+                    Assigned Slot Hours: ${summary.assigned_slot_hours || 0}<br>
+                    Missing Slot Hours: ${summary.missing_slot_hours || 0}<br>
+                    Unassigned Classes: ${summary.unassigned_classes || 0}
+                </div>
+            `;
+
+            const cu = analytics.utilization?.classrooms || { labels: [], values: [] };
+            const lu = analytics.utilization?.labs || { labels: [], values: [] };
+            const fd = analytics.faculty_daily_load || { days: [], faculty: [] };
+            const ct = analytics.class_type_distribution || { labels: [], values: [] };
+            const sd = analytics.section_daily_load || { days: [], values: [] };
+            const palette = ['#2563eb', '#0ea5e9', '#14b8a6', '#22c55e', '#f59e0b', '#f97316', '#8b5cf6', '#ec4899'];
+
+            charts.push(new Chart(document.getElementById('classroom-util-chart'), {
+                type: 'bar',
+                data: {
+                    labels: cu.labels,
+                    datasets: [{ label: 'Classroom utilization (hours)', data: cu.values, backgroundColor: cu.values.map((_, i) => palette[i % palette.length]), borderRadius: 6 }]
+                },
+                options: chartOptions()
+            }));
+            charts.push(new Chart(document.getElementById('lab-util-chart'), {
+                type: 'bar',
+                data: {
+                    labels: lu.labels,
+                    datasets: [{ label: 'Lab utilization (hours)', data: lu.values, backgroundColor: lu.values.map((_, i) => palette[(i + 2) % palette.length]), borderRadius: 6 }]
+                },
+                options: chartOptions()
+            }));
+
+            const facultyLabels = (fd.faculty || []).map(f => f.name);
+            const dayLabels = fd.days && fd.days.length ? fd.days : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+            const facultyDatasets = dayLabels.map((day, dayIdx) => ({
+                label: day,
+                data: (fd.faculty || []).map(f => (f.loads && f.loads[dayIdx]) || 0),
+                backgroundColor: palette[dayIdx % palette.length],
+                borderRadius: 4
+            }));
+            charts.push(new Chart(document.getElementById('faculty-load-chart'), {
+                type: 'bar',
+                data: { labels: facultyLabels, datasets: facultyDatasets },
+                options: {
+                    ...chartOptions(),
+                    scales: {
+                        x: { ticks: { maxRotation: 45, minRotation: 45 } },
+                        y: { beginAtZero: true, title: { display: true, text: 'Hours' } }
+                    }
+                }
+            }));
+            charts.push(new Chart(document.getElementById('class-type-chart'), {
+                type: 'pie',
+                data: {
+                    labels: ct.labels,
+                    datasets: [{
+                        data: ct.values,
+                        backgroundColor: ct.values.map((_, i) => palette[i % palette.length])
+                    }]
+                },
+                options: chartOptions()
+            }));
+            // Section-wise Mon-Fri daily hours chart (matches PDF style)
+            const sdBySecRaw = analytics.section_daily_load_by_section || {};
+            const sdBySec = Object.keys(sdBySecRaw).length ? sdBySecRaw : deriveSectionDailyLoadFromSections(sections || {});
+            const secFilterCanvas = document.getElementById('section-filter-day-chart');
+            if (secFilterCanvas) {
+                const sectionIds = Object.keys(sdBySec).sort().slice(0, 8);
+                const labels = sd.days && sd.days.length ? sd.days : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+                const datasets = sectionIds.map((sectionId, idx) => {
+                    const values = (sdBySec[sectionId] || [0, 0, 0, 0, 0]).slice(0, labels.length);
+                    while (values.length < labels.length) values.push(0);
+                    return {
+                        label: sectionId,
+                        data: values,
+                        backgroundColor: palette[idx % palette.length],
+                        borderRadius: 4
+                    };
+                });
+                charts.push(new Chart(secFilterCanvas, {
+                    type: 'bar',
+                    data: {
+                        labels,
+                        datasets: datasets.length ? datasets : [{ label: 'No data', data: [0, 0, 0, 0, 0], backgroundColor: '#94a3b8', borderRadius: 4 }]
+                    },
+                    options: {
+                        ...chartOptions(),
+                        scales: { y: { beginAtZero: true, title: { display: true, text: 'Hours' } } },
+                        plugins: {
+                            ...chartOptions().plugins,
+                            title: { display: true, text: 'Section-wise daily load (top 8 sections)' }
+                        }
+                    }
+                }));
+            }
+        }
+
+        // Download Timetables
+        async function downloadAnalyticsPdf() {
+            const btn = document.getElementById('download-analytics-btn');
+            btn.disabled = true;
+            const prev = btn.innerHTML;
+            btn.innerHTML = '⏳ Building PDF...';
+            try {
+                const response = await fetch('/download_analytics_pdf', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ token: lastDownloadToken }),
+                });
+                if (response.ok) {
+                    const blob = await response.blob();
+                    const url = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.style.display = 'none';
+                    a.href = url;
+                    a.download = 'timetable_analytics.pdf';
+                    document.body.appendChild(a);
+                    requestAnimationFrame(() => {
+                        a.click();
+                        window.URL.revokeObjectURL(url);
+                        document.body.removeChild(a);
+                    });
+                    showAlert('Analytics PDF download started.', 'success');
+                } else {
+                    let errMsg = 'PDF download failed';
+                    try {
+                        const ct = response.headers.get('content-type') || '';
+                        if (ct.includes('application/json')) {
+                            const err = await response.json();
+                            errMsg = err.error || errMsg;
+                        } else {
+                            const t = await response.text();
+                            errMsg = (t && t.slice(0, 200)) || errMsg;
+                        }
+                    } catch (_) { /* ignore */ }
+                    showAlert(errMsg, 'error');
+                }
+            } catch (error) {
+                showAlert('PDF download failed: ' + error.message, 'error');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = prev;
+            }
+        }
+
+        async function downloadTimetables() {
+            document.getElementById('download-btn').disabled = true;
+            document.getElementById('download-btn').innerHTML = '⏳ Preparing Download...';
+            
+            try {
+                const response = await fetch('/download_excel', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ token: lastDownloadToken }),
+                });
+                
+                if (response.ok) {
+                    const blob = await response.blob();
+                    const url = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.style.display = 'none';
+                    a.href = url;
+                    a.download = 'timetables.zip';
+                    document.body.appendChild(a);
+                    requestAnimationFrame(() => {
+                        a.click();
+                        window.URL.revokeObjectURL(url);
+                        document.body.removeChild(a);
+                    });
+                    
+                    showAlert('Download started! Check your Downloads folder.', 'success');
+                } else {
+                    let errMsg = 'Download failed';
+                    try {
+                        const ct = response.headers.get('content-type') || '';
+                        if (ct.includes('application/json')) {
+                            const errorData = await response.json();
+                            errMsg = errorData.error || errMsg;
+                        } else {
+                            const t = await response.text();
+                            errMsg = (t && t.slice(0, 200)) || errMsg;
+                        }
+                    } catch (_) { /* ignore */ }
+                    showAlert(errMsg, 'error');
+                }
+            } catch (error) {
+                showAlert('Download failed: ' + error.message, 'error');
+            } finally {
+                document.getElementById('download-btn').disabled = false;
+                document.getElementById('download-btn').innerHTML = 'Download timetables (ZIP)';
+            }
+        }
+
+        // Utility function to show alerts
+        function showAlert(message, type) {
+            // Remove existing alerts
+            const existingAlerts = document.querySelectorAll('.alert');
+            existingAlerts.forEach(alert => alert.remove());
+            
+            const alertDiv = document.createElement('div');
+            alertDiv.className = `alert alert-${type}`;
+            alertDiv.innerHTML = `
+                ${message}
+                <button class="alert-close" onclick="this.parentElement.remove()">×</button>
+            `;
+            
+            // Insert at the top of content
+            const content = document.querySelector('.content');
+            content.insertBefore(alertDiv, content.firstChild);
+            
+            // Auto-remove success alerts after 5 seconds
+            if (type === 'success') {
+                setTimeout(() => {
+                    if (alertDiv.parentElement) {
+                        alertDiv.remove();
+                    }
+                }, 5000);
+            }
+            
+            // Scroll to alert
+            alertDiv.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+
+        // Show/Hide Loading
+        function showLoading(elementId, show) {
+            const element = document.getElementById(elementId);
+            if (element) {
+                element.style.display = show ? 'block' : 'none';
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', function() {
+            generateClassroomInputs();
+            generateLabInputs();
+        });
+
+        // Add keyboard shortcuts
+        document.addEventListener('keydown', function(event) {
+            // Ctrl/Cmd + Enter to generate timetable
+            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+                if (document.getElementById('step5').style.display !== 'none' && 
+                    !document.getElementById('generate-btn').disabled) {
+                    generateTimetable();
+                }
+            }
+        });
+    </script>
+</body>
+</html>
