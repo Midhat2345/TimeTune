@@ -55,14 +55,14 @@ def _env_truthy(key: str) -> bool:
 # TIMETABLE_INIT_MAX_ATTEMPTS=<int>: override per-theory-hour init cap (default scales from thorough flag).
 # TIMETABLE_TARGET_ACCURACY=<0-100>: if below this, run extra boost trials (default 92).
 # TIMETABLE_BOOST_TRIALS=<int>: extra independent seeds when under target (default 3).
-WEB_SCHEDULE_POPULATION = int(os.environ.get("TIMETABLE_POPULATION", "1"))
+WEB_SCHEDULE_POPULATION = int(os.environ.get("TIMETABLE_POPULATION", "3"))
 
 if os.environ.get("TIMETABLE_INIT_MAX_ATTEMPTS"):
     THEORY_INIT_MAX_ATTEMPTS = max(400, int(os.environ["TIMETABLE_INIT_MAX_ATTEMPTS"]))
 elif _env_truthy("TIMETABLE_THOROUGH"):
     THEORY_INIT_MAX_ATTEMPTS = 5500
 else:
-    THEORY_INIT_MAX_ATTEMPTS = 1800
+    THEORY_INIT_MAX_ATTEMPTS = 800
 
 TUT_RANDOM_ATTEMPTS = 800 if _env_truthy("TIMETABLE_THOROUGH") else 220
 LAB_RANDOM_ATTEMPTS = 700 if _env_truthy("TIMETABLE_THOROUGH") else 220
@@ -712,7 +712,7 @@ def is_slot_assignable(
     instructor_id,
     slot,
     max_section_daily=8,
-    max_faculty_daily=4,
+    max_faculty_daily=7,
     relaxed=False,
     eased_caps=False,
 ):
@@ -851,7 +851,7 @@ def sanitize_schedule_after_manual(schedule, data):
             instructor_id,
             slot_obj,
             max_section_daily=8,
-            max_faculty_daily=4,
+            max_faculty_daily=7,
         )
         if ok and _has_adjacent_same_course(temp, course_id, sid, slot_obj):
             ok = False
@@ -929,7 +929,7 @@ def _max_labs_per_day_for_section(data, sid):
         for c in data.getCourses()
         if c.getSection().getId() == sid and c.getCourseType() == "L" and c.getHoursPerWeek() > 0
     )
-    return 1 if lab_course_count < 5 else 2
+    return 2 if lab_course_count > 5 else 1
 
 
 def _try_place_theory_repair(classes, data, course, assigned_ids, class_id, relaxed=True, eased_caps=False):
@@ -1180,7 +1180,7 @@ def _try_place_lab_pair_repair(classes, data, sid, course_b1, course_b2, assigne
 
         lab_day_prefix = get_day_prefix(start_slot.getId())
         MAX_SECTION_DAILY = 8
-        MAX_FACULTY_DAILY = 4
+        MAX_FACULTY_DAILY = 7
 
         section_ids = {sid, f"{sid} (B1)", f"{sid} (B2)"}
         sec_day_indices = sorted(
@@ -1711,7 +1711,7 @@ class Individual:
 
                     lab_day_prefix = get_day_prefix(start_slot.getId())
                     MAX_SECTION_DAILY = 8
-                    MAX_FACULTY_DAILY = 4
+                    MAX_FACULTY_DAILY = 7
 
                     section_ids = {sid, f"{sid} (B1)", f"{sid} (B2)"}
                     sec_day_indices = sorted(
@@ -2039,6 +2039,89 @@ class Individual:
     def getFitness(self): return self.fitness
     def getConflicts(self): return self.numClashes
 
+    def crossover(self, other, data):
+        child = Individual()
+        sections = [s.getId() for s in data.getSections()]
+        p1_secs = set(rnd.sample(sections, k=max(1, len(sections)//2)))
+        new_classes = []
+        cid = 0
+        for c in self.getClasses():
+            s_id = c.getSection().getId()
+            base_s = s_id.split(" (B")[0]
+            if s_id in p1_secs or base_s in p1_secs:
+                cc = Class(cid, c.getCourse())
+                cc.setSection(c.getSection())
+                cc.setInstructor(c.getInstructor())
+                cc.setSlot(c.getSlot())
+                cc.setClassroom(c.getClassroom())
+                if getattr(c, '_manual_fixed', False): cc._manual_fixed = True
+                new_classes.append(cc)
+                cid += 1
+        for c in other.getClasses():
+            s_id = c.getSection().getId()
+            base_s = s_id.split(" (B")[0]
+            if s_id not in p1_secs and base_s not in p1_secs:
+                cc = Class(cid, c.getCourse())
+                cc.setSection(c.getSection())
+                cc.setInstructor(c.getInstructor())
+                cc.setSlot(c.getSlot())
+                cc.setClassroom(c.getClassroom())
+                if getattr(c, '_manual_fixed', False): cc._manual_fixed = True
+                new_classes.append(cc)
+                cid += 1
+        
+        assigned_instructors = set()
+        assigned_rooms = set()
+        assigned_sections = set()
+        to_keep = []
+        for c in new_classes:
+            if getattr(c, '_manual_fixed', False):
+                to_keep.append(c)
+                if c.getSlot():
+                    for s in (c.getSlot() if isinstance(c.getSlot(), tuple) else (c.getSlot(),)):
+                        assigned_instructors.add((c.getInstructor().getId(), s.getId()))
+                        if c.getClassroom():
+                            assigned_rooms.add((c.getClassroom().getId(), s.getId()))
+                        if c.getSection():
+                            assigned_sections.add((c.getSection().getId(), s.getId()))
+                continue
+            if c.getSlot():
+                slots = c.getSlot() if isinstance(c.getSlot(), tuple) else (c.getSlot(),)
+                conflict = False
+                for s in slots:
+                    if (c.getInstructor().getId(), s.getId()) in assigned_instructors:
+                        conflict = True
+                        break
+                    if c.getClassroom() and (c.getClassroom().getId(), s.getId()) in assigned_rooms:
+                        conflict = True
+                        break
+                    if c.getSection() and (c.getSection().getId(), s.getId()) in assigned_sections:
+                        conflict = True
+                        break
+                if conflict: continue
+                for s in slots:
+                    assigned_instructors.add((c.getInstructor().getId(), s.getId()))
+                    if c.getClassroom():
+                        assigned_rooms.add((c.getClassroom().getId(), s.getId()))
+                    if c.getSection():
+                        assigned_sections.add((c.getSection().getId(), s.getId()))
+            to_keep.append(c)
+        child.classes = to_keep
+        return child
+
+    def mutate(self, mutation_rate=0.03):
+        to_keep = []
+        mutated = False
+        for c in self.classes:
+            if getattr(c, '_manual_fixed', False):
+                to_keep.append(c)
+            elif rnd.random() < mutation_rate:
+                mutated = True
+            else:
+                to_keep.append(c)
+        self.classes = to_keep
+        return mutated
+
 class Population:
     def __init__(self, size, data):
         self._schedules = [Individual().initialize(data) for _ in range(size)]
@@ -2120,37 +2203,51 @@ def generate_timetable():
             repair_individual_assignments(best_schedule, data)
             analytics_post = compute_schedule_analytics(best_schedule, data)
 
-        # Accuracy boost mode: when a single seed underperforms, try a few extra
-        # independent seeds and keep the best by true accuracy.
-        if (analytics_post.get("accuracy_percent", 0) or 0) < target_accuracy and boost_trials > 0:
-            best_acc = float(analytics_post.get("accuracy_percent", 0) or 0)
-            best_missing = int(analytics_post.get("assignment", {}).get("missing_slot_hours", 0) or 0)
-            best_key = (best_acc, -best_missing, -best_schedule.getConflicts(), best_schedule.getFitness())
-            schedules_tried_total = pop_size
+        # Genetic Algorithm Evolution Loop
+        generations = boost_trials + 2 # convert boost trials into GA generations
+        schedules_tried_total = pop_size
+        
+        if generations > 0 and pop_size > 1:
+            for gen in range(generations):
+                # Rank population by fitness
+                schedules.sort(key=lambda s: schedule_selection_key(s, data), reverse=True)
+                
+                # Elitism: retain top 50%
+                elite_count = max(1, pop_size // 2)
+                next_gen = schedules[:elite_count]
+                
+                while len(next_gen) < pop_size:
+                    p1 = rnd.choice(schedules[:elite_count])
+                    p2 = rnd.choice(schedules[:elite_count])
+                    child = p1.crossover(p2, data)
+                    
+                    if child.mutate(0.04):
+                        pass # ensure we still repair
+                    # Repair missing spots dynamically dropped by mutation or conflicting crossover
+                    repair_individual_assignments(child, data)
+                        
+                    inject_manual_allocation_classes(child, data, manual_allocations)
+                    if manual_allocations:
+                        try:
+                            sanitize_schedule_after_manual(child, data)
+                        except NameError:
+                            pass # if sanitize missing, ignore
+                        repair_individual_assignments(child, data)
+                        
+                    child.numClashes = child.calculateClashes()
+                    child.fitness = child.calculateFitness()
+                    next_gen.append(child)
+                    schedules_tried_total += 1
+                
+                schedules = next_gen
+                best_schedule = max(schedules, key=lambda s: schedule_selection_key(s, data))
+                
+                # Update analytics to check if target reached
+                analytics_post = compute_schedule_analytics(best_schedule, data)
+                if (analytics_post.get("accuracy_percent", 0) or 0) >= target_accuracy and best_schedule.getConflicts() == 0:
+                    break
 
-            for _ in range(boost_trials):
-                cand = Individual().initialize(data)
-                repair_individual_assignments(cand, data)
-                inject_manual_allocation_classes(cand, data, manual_allocations)
-                if manual_allocations:
-                    sanitize_schedule_after_manual(cand, data)
-                    repair_individual_assignments(cand, data)
-
-                cand_a = compute_schedule_analytics(cand, data)
-                if (cand_a.get("assignment", {}).get("missing_slot_hours", 0) or 0) > 0:
-                    repair_individual_assignments(cand, data)
-                    cand_a = compute_schedule_analytics(cand, data)
-
-                cand_acc = float(cand_a.get("accuracy_percent", 0) or 0)
-                cand_missing = int(cand_a.get("assignment", {}).get("missing_slot_hours", 0) or 0)
-                cand_key = (cand_acc, -cand_missing, -cand.getConflicts(), cand.getFitness())
-                schedules_tried_total += 1
-                if cand_key > best_key:
-                    best_schedule = cand
-                    analytics_post = cand_a
-                    best_key = cand_key
-
-            pop_size = schedules_tried_total
+        pop_size = schedules_tried_total
 
         elapsed = round(time.perf_counter() - t0, 2)
 
