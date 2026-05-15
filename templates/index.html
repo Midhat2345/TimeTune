@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>TimeTune — Timetable Generator</title>
+    <title>TimeTune AI — Timetable Generator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=Outfit:wght@500;600;700&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
@@ -955,21 +955,34 @@
             const div = document.createElement('div');
             div.className = 'input-row';
             div.innerHTML = `
-                <select>
-                    <option value="">Select Section</option>
-                    <option value="all">All Sections</option>
-                    <option value="Elective">Elective</option>
-                    <option value="Honors">Honors</option>
-                </select>
-                <select>
+                <input type="text" placeholder="Sections (comma-separated, e.g. 3_1,3_2)" class="fixed-slot-section">
+                <select class="fixed-slot-type">
                     <option value="theory">Theory</option>
                     <option value="lab">Lab</option>
                 </select>
-                <input type="text" placeholder="Day (e.g., Monday)">
-                <input type="text" placeholder="Time Range (e.g., 8:00am-10:00am)">
+                <input type="text" placeholder="Day (e.g., Monday)" class="fixed-slot-day">
+                <input type="text" placeholder="Time Range (e.g., 8:00am-9:00am)" class="fixed-slot-time">
+            
                 <button type="button" class="remove-btn" onclick="this.parentElement.remove()">×</button>
             `;
             container.appendChild(div);
+        }
+
+        function validateFixedSlotTime(timeRange) {
+            if (!timeRange) return { valid: false, hours: 0 };
+            const match = timeRange.match(/(\d{1,2}:\d{2}(?:am|pm)?)\s*-\s*(\d{1,2}:\d{2}(?:am|pm)?)/i);
+            if (!match) return { valid: false, hours: 0 };
+            const parseTime = (t) => {
+                let h = parseInt(t.split(':')[0]);
+                const m = t.includes('pm') && h !== 12 ? h + 12 : h;
+                return h === 12 && t.includes('am') ? 0 : m;
+            };
+            const start = parseTime(match[1].toLowerCase());
+            const end = parseTime(match[2].toLowerCase());
+            const hours = Math.abs(end - start);
+            if (hours > 1) return { valid: false, hours: hours, msg: 'Break slots cannot exceed 1 hour' };
+            if (hours < 1) return { valid: false, hours: hours, msg: 'Minimum slot is 1 hour' };
+            return { valid: true, hours: hours };
         }
 
         function addManualAllocation() {
@@ -986,6 +999,10 @@
                     <input type="text" placeholder="Instructor ID (e.g. I3)" />
                     <input type="text" placeholder="Course ID (from Excel)" />
                     <input type="text" placeholder="Section ID" />
+                    <select title="Slot type (Theory keeps classrooms vacant, Lab keeps labs vacant)">
+                        <option value="T">Theory / TUT</option>
+                        <option value="L">Lab</option>
+                    </select>
                     <input type="text" placeholder="Day (e.g. Monday)" />
                     <input type="text" class="span-2" placeholder="Time range (e.g. 1:00pm-2:00pm)" />
                     <input type="number" min="1" value="1" placeholder="Hours to subtract" title="Hours to subtract from course" />
@@ -1177,11 +1194,13 @@
                     const timeRange = inputs[3].value.trim();
                     
                     if (section && type && day && timeRange) {
-                        if (!fixedSlots[section]) {
-                            fixedSlots[section] = [];
+                        // Send comma-separated sections as a single key so the backend
+                        // can apply the room-type blocking globally across all listed sections.
+                        const key = section; // e.g. "3_1,3_2" — backend splits on comma
+                        if (!fixedSlots[key]) {
+                            fixedSlots[key] = [];
                         }
-                        
-                        fixedSlots[section].push({
+                        fixedSlots[key].push({
                             type: type,
                             day: day.toLowerCase(),
                             time_range: timeRange
@@ -1198,11 +1217,15 @@
             const rows = container.querySelectorAll('.manual-slot-card');
             const allocations = [];
             rows.forEach(row => {
-                const inputs = row.querySelectorAll('.manual-grid input');
+                const grid = row.querySelector('.manual-grid');
+                const inputs = grid.querySelectorAll('input');
+                const selects = grid.querySelectorAll('select');
                 if (inputs.length < 6) return;
                 const instructorId = inputs[0].value.trim();
                 const courseId = inputs[1].value.trim();
                 const sectionId = inputs[2].value.trim();
+                // type select is the first select in the grid
+                const slotType = selects.length > 0 ? selects[0].value.trim() : 'T';
                 const day = inputs[3].value.trim();
                 const timeRange = inputs[4].value.trim();
                 const hours = parseInt(inputs[5].value || '1', 10);
@@ -1212,6 +1235,7 @@
                         instructor_id: instructorId,
                         course_id: courseId,
                         section_id: sectionId,
+                        type: slotType,
                         day: day.toLowerCase(),
                         time_range: timeRange,
                         hours: Number.isFinite(hours) && hours > 0 ? hours : 1

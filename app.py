@@ -55,17 +55,17 @@ def _env_truthy(key: str) -> bool:
 # TIMETABLE_INIT_MAX_ATTEMPTS=<int>: override per-theory-hour init cap (default scales from thorough flag).
 # TIMETABLE_TARGET_ACCURACY=<0-100>: if below this, run extra boost trials (default 92).
 # TIMETABLE_BOOST_TRIALS=<int>: extra independent seeds when under target (default 3).
-WEB_SCHEDULE_POPULATION = int(os.environ.get("TIMETABLE_POPULATION", "3"))
+WEB_SCHEDULE_POPULATION = int(os.environ.get("TIMETABLE_POPULATION", "5"))
 
 if os.environ.get("TIMETABLE_INIT_MAX_ATTEMPTS"):
     THEORY_INIT_MAX_ATTEMPTS = max(400, int(os.environ["TIMETABLE_INIT_MAX_ATTEMPTS"]))
 elif _env_truthy("TIMETABLE_THOROUGH"):
-    THEORY_INIT_MAX_ATTEMPTS = 5500
+    THEORY_INIT_MAX_ATTEMPTS = 8000
 else:
-    THEORY_INIT_MAX_ATTEMPTS = 800
+    THEORY_INIT_MAX_ATTEMPTS = 2500
 
-TUT_RANDOM_ATTEMPTS = 800 if _env_truthy("TIMETABLE_THOROUGH") else 220
-LAB_RANDOM_ATTEMPTS = 700 if _env_truthy("TIMETABLE_THOROUGH") else 220
+TUT_RANDOM_ATTEMPTS = 1500 if _env_truthy("TIMETABLE_THOROUGH") else 600
+LAB_RANDOM_ATTEMPTS = 1200 if _env_truthy("TIMETABLE_THOROUGH") else 600
 
 
 def estimate_generation_time(filepath, original_filename=""):
@@ -120,6 +120,50 @@ def estimate_generation_time(filepath, original_filename=""):
             "schedules_tried": pop,
         }
 
+
+
+
+def is_course_elective(course):
+    try:
+        return "(ELEC)" in course.getName().upper() or "(ELEC)" in course.getId().upper()
+    except:
+        return False
+
+def get_elective_year_prefix(course):
+    """Return the year prefix (e.g. '3') from a section like '3_1'."""
+    sid = course.getSection().getId()
+    m = re.match(r'^(\d+)', sid)
+    if m:
+        return m.group(1)
+    return sid.split('_')[0].split('-')[0]
+
+def get_elective_base_name(course):
+    """
+    Strip trailing section/batch suffixes and normalise whitespace so that
+    'ADSA(ELEC)', 'ADSA (ELEC)', 'adsa(elec)' all map to the same key.
+    Uses the course Name first, falls back to ID.
+    """
+    raw = (course.getName() or course.getId() or "").strip()
+    # normalise spacing around parentheses and uppercase
+    normalised = re.sub(r'\s*\(', '(', raw).upper()
+    return normalised
+
+def get_elective_theory_group_key(course):
+    """
+    Theory group key: year_prefix.
+    All sections and all elective subjects for the same year share a slot (parallel).
+    e.g. ADSA(ELEC) and HMI(ELEC) for 3_1 and 3_2 -> same slot.
+    """
+    return get_elective_year_prefix(course)
+
+def get_elective_lab_group_key(course):
+    """
+    Lab group key: (year_prefix, base_subject_name).
+    Labs for the same elective subject across all sections of the same year
+    are scheduled in parallel (same slot, different rooms).
+    e.g. ADSA(ELEC) Lab for 3_1 and 3_2 → key ('3', 'ADSA(ELEC)')
+    """
+    return (get_elective_year_prefix(course), get_elective_base_name(course))
 
 def sanitize_for_json(obj):
     """Avoid jsonify failures on NaN/Inf and normalize odd numeric types."""
@@ -686,8 +730,18 @@ def inject_manual_allocation_classes(schedule, data, manual_allocations_data):
             slot_val = tuple(slot_objs)
 
         day_prefix = get_day_prefix(slot_objs[0].getId())
-        rooms = [r for r in data.getClassrooms() if day_prefix in room_day_prefix(r)]
-        room = rnd.choice(rooms) if rooms else (data.getClassrooms()[0] if data.getClassrooms() else None)
+        occupied_rooms_at_slot = {
+            c.getClassroom().getId()
+            for c in classes_list
+            if c.getClassroom() is not None and c.getSlot() is not None
+            and any(s.getId() in [so.getId() for so in slot_objs]
+                    for s in (c.getSlot() if isinstance(c.getSlot(), tuple) else [c.getSlot()]))
+        }
+        all_rooms = data.getClassrooms() + data.getLabRooms()
+        rooms = [r for r in all_rooms if day_prefix in room_day_prefix(r) and r.getId() not in occupied_rooms_at_slot]
+        if not rooms:
+            rooms = [r for r in all_rooms if day_prefix in room_day_prefix(r)]
+        room = rnd.choice(rooms) if rooms else (all_rooms[0] if all_rooms else None)
         if room is None:
             continue
 
@@ -706,22 +760,46 @@ def inject_manual_allocation_classes(schedule, data, manual_allocations_data):
     schedule.fitness = schedule.calculateFitness()
 
 
+def _longest_streak(indices):
+    """Return the length of the longest run of consecutive integers in a sorted list."""
+    if not indices:
+        return 0
+    best = cur = 1
+    for a, b in zip(indices, indices[1:]):
+        if b - a == 1:
+            cur += 1
+            best = max(best, cur)
+        else:
+            cur = 1
+    return best
+
+
 def is_slot_assignable(
     classes,
     sid,
     instructor_id,
     slot,
     max_section_daily=8,
-    max_faculty_daily=7,
+    max_faculty_daily=5,
     relaxed=False,
     eased_caps=False,
 ):
+    """
+    Constraints:
+      - Section : max 8 h/day student load (hard).
+      - Faculty : max 5 h/day load; eased = 6. Preferred 4-5 h/day.
+      - Break   : gap between any two classes <= 1 slot (when not relaxed).
+      - Streak  : max 4 consecutive teaching hours (eased = 5); absolute hard cap.
+      - Window  : faculty first-to-last class span <= 7 slots (8 h); eased = 8.
+    """
     slot_id = slot.getId()
     day_prefix = get_day_prefix(slot_id)
 
-    # Keep hard constraints strict: no "easing" beyond max caps.
     ms = max_section_daily
     mf = max_faculty_daily
+    if eased_caps:
+        ms = min(ms + 1, 9)
+        mf = min(mf + 1, 6)
 
     section_ids = {sid, f"{sid} (B1)", f"{sid} (B2)"}
     sec_day_indices = sorted(
@@ -739,56 +817,56 @@ def is_slot_assignable(
         if cls.getInstructor().getId() == instructor_id and get_day_prefix(s.getId()) == day_prefix
     )
 
-    # Hard caps: section <= 8 hrs/day, faculty <= 4 hrs/day.
+    # Hard daily caps
     if len(sec_day_indices) >= ms:
         return False
     if len(fac_day_indices) >= mf:
         return False
 
-    # Avoid long breaks: gap between any 2 classes should not exceed 1 hour.
     new_sec = sorted(sec_day_indices + [slot.getIndex()])
     new_fac = sorted(fac_day_indices + [slot.getIndex()])
-    if any((b - a) > 2 for a, b in zip(new_sec, new_sec[1:])):
+
+    # No large gap between classes (break <= 1 hour = at most 1 free slot = gap of 2 indices)
+    # Gap of 2 means exactly 1 slot between = 1 hour break (allowed).
+    # Gap of 3+ means 2+ slots between = 2+ hour break (blocked).
+    if not relaxed:
+        if any((b - a) > 2 for a, b in zip(new_sec, new_sec[1:])):
+            return False
+        if any((b - a) > 2 for a, b in zip(new_fac, new_fac[1:])):
+            return False
+
+    # Max consecutive teaching streak: 4 h (eased = 5)
+    max_streak = 5 if eased_caps else 4
+    if _longest_streak(new_sec) > max_streak:
         return False
-    if any((b - a) > 2 for a, b in zip(new_fac, new_fac[1:])):
+    if _longest_streak(new_fac) > max_streak:
         return False
 
-    # Avoid stretches of more than 4 continuous teaching hours.
-    longest_sec = 1
-    streak_sec = 1
-    for a, b in zip(new_sec, new_sec[1:]):
-        if b - a == 1:
-            streak_sec += 1
-            longest_sec = max(longest_sec, streak_sec)
-        else:
-            streak_sec = 1
-    if longest_sec > 4:
-        return False
-
-    longest_fac = 1
-    streak_fac = 1
-    for a, b in zip(new_fac, new_fac[1:]):
-        if b - a == 1:
-            streak_fac += 1
-            longest_fac = max(longest_fac, streak_fac)
-        else:
-            streak_fac = 1
-    if longest_fac > 4:
-        return False
+    # Faculty teaching window: first-to-last slot span <= 7 slots (= 8 h band)
+    if len(new_fac) >= 2 and not relaxed:
+        window = new_fac[-1] - new_fac[0]
+        max_window = 8 if eased_caps else 7
+        if window > max_window:
+            return False
 
     return True
 
 
 def _has_adjacent_same_course(classes, course_id, section_id, slot):
     """
-    Prevent placing the same course in consecutive teaching periods for the same section.
-    This is separate from the "break <= 1 hour" rule.
+    Allow at most ONE consecutive repeat of the same theory/TUT course per section
+    per day (i.e. 2 back-to-back slots OK; 3+ in a row is blocked).
+    Labs (tuple slots) are excluded - their consecutive nature is intentional.
+    Returns True (block placement) only when adding this slot would create
+    2 or more already-adjacent same-course slots next to the new slot.
     """
     if slot is None:
         return False
     target_idx = slot.getIndex()
     target_day = get_day_prefix(slot.getId())
 
+    # Collect indices of already-placed slots for this course+section on the same day
+    same_course_day_indices = []
     for cls2 in classes:
         if cls2.getSlot() is None:
             continue
@@ -797,15 +875,28 @@ def _has_adjacent_same_course(classes, course_id, section_id, slot):
         if cls2.getSection().getId() != section_id:
             continue
         if isinstance(cls2.getSlot(), tuple):
-            # Labs are a tuple of consecutive slots; we only prevent adjacency for theory/TUT singletons.
             continue
         s2 = cls2.getSlot()
         if s2 is None:
             continue
         if get_day_prefix(s2.getId()) != target_day:
             continue
-        if abs(s2.getIndex() - target_idx) == 1:
-            return True
+        same_course_day_indices.append(s2.getIndex())
+
+    if not same_course_day_indices:
+        return False
+
+    # Check: would adding target_idx extend a run to 3+ consecutive slots?
+    # Build the full sorted index list including the candidate slot.
+    all_indices = sorted(same_course_day_indices + [target_idx])
+    streak = 1
+    for a, b in zip(all_indices, all_indices[1:]):
+        if b - a == 1:
+            streak += 1
+            if streak >= 3:   # 3+ consecutive = block
+                return True
+        else:
+            streak = 1
     return False
 
 
@@ -851,7 +942,7 @@ def sanitize_schedule_after_manual(schedule, data):
             instructor_id,
             slot_obj,
             max_section_daily=8,
-            max_faculty_daily=7,
+            max_faculty_daily=5,
         )
         if ok and _has_adjacent_same_course(temp, course_id, sid, slot_obj):
             ok = False
@@ -932,8 +1023,25 @@ def _max_labs_per_day_for_section(data, sid):
     return 2 if lab_course_count > 5 else 1
 
 
-def _try_place_theory_repair(classes, data, course, assigned_ids, class_id, relaxed=True, eased_caps=False):
+def _get_batches_count(data, sid):
+    """Return the number of lab batches for a section (read from Sections sheet BatchesCount)."""
+    if hasattr(data, 'getBatchesCount'):
+        return data.getBatchesCount(sid)
+    return 2
+
+
+def _try_place_theory_repair(classes, data, course, assigned_ids, class_id, relaxed=True, eased_caps=False, relaxed_same_day=False):
     sid = course.getSection().getId()
+
+    # Build same-day subject map so we never place same subject twice on same day (unless relaxed).
+    section_day_subjects_repair = defaultdict(set)
+    for cls2 in classes:
+        if cls2.getSlot() is None or cls2.getCourse().getCourseType() in ("L", "TUT"):
+            continue
+        if cls2.getSection().getId() != sid:
+            continue
+        s2 = cls2.getSlot() if not isinstance(cls2.getSlot(), tuple) else cls2.getSlot()[0]
+        section_day_subjects_repair[get_day_prefix(s2.getId())].add(cls2.getCourse().getId())
 
     # Bias candidate slot order towards days with lower current section load.
     # This helps satisfy "6-8 hours/day" targets while still enforcing hard constraints in is_slot_assignable.
@@ -960,10 +1068,15 @@ def _try_place_theory_repair(classes, data, course, assigned_ids, class_id, rela
             continue
         if data.isSlotBlocked(s1.getId(), sid, course.getCourseType()):
             continue
-        if s1.getId() in assigned_ids:
-            continue
+        # NOTE: assigned_ids is NOT checked here — different sections can legally
+        # share the same time slot (different rooms / instructors). The actual
+        # instructor and section busy checks below enforce real constraints.
 
         if _has_adjacent_same_course(classes, course.getId(), sid, s1):
+            continue
+
+        # Same subject must not appear on the same day (unless relaxed_same_day)
+        if not relaxed_same_day and course.getId() in section_day_subjects_repair.get(get_day_prefix(s1.getId()), set()):
             continue
 
         possible_instructors = [
@@ -1004,22 +1117,29 @@ def _try_place_theory_repair(classes, data, course, assigned_ids, class_id, rela
             continue
 
         day_prefix = s1.getId()[:-1]
-        combined_rooms = (
+        # For single-batch sections (batches_count=1), fall back to lab rooms
+        # for theory lectures when classrooms are full — smaller class size fits.
+        _batches = _get_batches_count(data, sid)
+        _room_pool = (
             data.getClassrooms() + data.getLabRooms()
             if course.getId() == "DEPT_ELEC"
             else data.getClassrooms()
         )
-        valid_rooms = [
-            room
-            for room in combined_rooms
-            if day_prefix in room_day_prefix(room)
-            and not any(
-                cls2.getSlot() is not None
-                and any(s.getId() == s1.getId() for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()]))
-                and cls2.getClassroom().getId() == room.getId()
-                for cls2 in classes
-            )
-        ]
+        def _free_rooms(pool):
+            return [
+                room for room in pool
+                if day_prefix in room_day_prefix(room)
+                and not any(
+                    cls2.getSlot() is not None
+                    and any(s.getId() == s1.getId() for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()]))
+                    and cls2.getClassroom().getId() == room.getId()
+                    for cls2 in classes
+                )
+            ]
+        valid_rooms = _free_rooms(_room_pool)
+        # Single-batch overflow: if no classroom free, try lab rooms for theory
+        if not valid_rooms and _batches < 2 and course.getId() != "DEPT_ELEC":
+            valid_rooms = _free_rooms(data.getLabRooms())
         if not valid_rooms:
             continue
 
@@ -1051,14 +1171,16 @@ def _try_place_tut_repair(
     classes, data, course, assigned_ids, class_id, batch_id, relaxed=False, eased_caps=False
 ):
     sid = course.getSection().getId()
-    for s1 in sorted(data.getSlots(), key=lambda s: s.getIndex()):
+    slot_scan = sorted(data.getSlots(), key=lambda s: s.getIndex())
+    rnd.shuffle(slot_scan)  # randomise to explore different orderings each inner_try
+    for s1 in slot_scan:
         fixed_prefixes = Section.fixed_days.get(sid)
         if fixed_prefixes and get_day_prefix(s1.getId()) in fixed_prefixes:
             continue
         if data.isSlotBlocked(s1.getId(), sid, course.getCourseType()):
             continue
-        if s1.getId() in assigned_ids:
-            continue
+        # Don't filter by assigned_ids — different sections can share the same slot.
+        # The section_busy and instructor_busy checks below are the real constraints.
 
         if _has_adjacent_same_course(classes, course.getId(), batch_id, s1):
             continue
@@ -1119,10 +1241,21 @@ def _try_place_tut_repair(
     return None
 
 
-def _try_place_lab_pair_repair(classes, data, sid, course_b1, course_b2, assigned_ids, class_id_start):
+def _try_place_lab_pair_repair(classes, data, sid, course_b1, course_b2, assigned_ids, class_id_start, batches_count=None):
+    """Place a lab slot for a section.
+    
+    If batches_count < 2 (single-batch), only one B1 class is created (no B2).
+    Only 1 lab room is required in that case.
+    """
+    if batches_count is None:
+        batches_count = _get_batches_count(data, sid)
+    single_batch = batches_count < 2
+
     labs = data.getLabRooms()
-    if len(labs) < 2:
+    min_labs_needed = 1 if single_batch else 2
+    if len(labs) < min_labs_needed:
         return [], class_id_start
+
     b1_id = f"{sid} (B1)"
     b2_id = f"{sid} (B2)"
     max_labs_per_day = _max_labs_per_day_for_section(data, sid)
@@ -1152,10 +1285,9 @@ def _try_place_lab_pair_repair(classes, data, sid, course_b1, course_b2, assigne
         ):
             continue
         lab_day = start_slot.getId()[:-1]
-        if (
-            section_day_labcount[b1_id].get(lab_day, 0) >= max_labs_per_day
-            or section_day_labcount[b2_id].get(lab_day, 0) >= max_labs_per_day
-        ):
+        if section_day_labcount[b1_id].get(lab_day, 0) >= max_labs_per_day:
+            continue
+        if not single_batch and section_day_labcount[b2_id].get(lab_day, 0) >= max_labs_per_day:
             continue
 
         instructors_b1 = [
@@ -1164,20 +1296,26 @@ def _try_place_lab_pair_repair(classes, data, sid, course_b1, course_b2, assigne
             if not data.isInstructorUnavailable(i.getId(), start_slot.getId())
             and not data.isInstructorUnavailable(i.getId(), next_slot.getId())
         ]
-        instructors_b2 = [
-            i
-            for i in course_b2.getInstructors()
-            if not data.isInstructorUnavailable(i.getId(), start_slot.getId())
-            and not data.isInstructorUnavailable(i.getId(), next_slot.getId())
-        ]
-        if not instructors_b1 or not instructors_b2:
+        if not instructors_b1:
             continue
+
+        inst_b1 = instructors_b1[0] if len(instructors_b1) >= 2 else rnd.choice(instructors_b1)
+        inst_b2 = None
+        instructors_b2 = []
+
+        if not single_batch:
+            instructors_b2 = [
+                i
+                for i in course_b2.getInstructors()
+                if not data.isInstructorUnavailable(i.getId(), start_slot.getId())
+                and not data.isInstructorUnavailable(i.getId(), next_slot.getId())
+            ]
+            if not instructors_b2:
+                continue
+            inst_b2 = instructors_b2[1] if len(instructors_b2) >= 2 else rnd.choice(instructors_b2)
 
         # LAB placements also need break/gap + max load caps, otherwise the final
         # schedule can violate "break <= 1 hour" even if theory/TUT is clean.
-        inst_b1 = instructors_b1[0] if len(instructors_b1) >= 2 else rnd.choice(instructors_b1)
-        inst_b2 = instructors_b2[1] if len(instructors_b2) >= 2 else rnd.choice(instructors_b2)
-
         lab_day_prefix = get_day_prefix(start_slot.getId())
         MAX_SECTION_DAILY = 8
         MAX_FACULTY_DAILY = 7
@@ -1201,20 +1339,22 @@ def _try_place_lab_pair_repair(classes, data, sid, course_b1, course_b2, assigne
             and get_day_prefix(s.getId()) == lab_day_prefix
         )
 
-        fac_b2_indices = sorted(
-            s.getIndex()
-            for cls2 in classes
-            for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()])
-            if cls2.getSlot() is not None
-            and cls2.getInstructor().getId() == inst_b2.getId()
-            and get_day_prefix(s.getId()) == lab_day_prefix
-        )
+        fac_b2_indices = []
+        if inst_b2 is not None:
+            fac_b2_indices = sorted(
+                s.getIndex()
+                for cls2 in classes
+                for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()])
+                if cls2.getSlot() is not None
+                and cls2.getInstructor().getId() == inst_b2.getId()
+                and get_day_prefix(s.getId()) == lab_day_prefix
+            )
 
         if len(sec_day_indices) + 2 > MAX_SECTION_DAILY:
             continue
         if len(fac_b1_indices) + 2 > MAX_FACULTY_DAILY:
             continue
-        if len(fac_b2_indices) + 2 > MAX_FACULTY_DAILY:
+        if inst_b2 is not None and len(fac_b2_indices) + 2 > MAX_FACULTY_DAILY:
             continue
 
         def violates_gap_and_streak(idxs):
@@ -1246,18 +1386,20 @@ def _try_place_lab_pair_repair(classes, data, sid, course_b1, course_b2, assigne
         new_classes.append(cls1)
         cid += 1
 
-        cls2 = Class(cid, course_b2)
-        cls2.setInstructor(inst_b2)
-        cls2.setSection(Section(b2_id))
-        cls2.setSlot((start_slot, next_slot))
-        cls2.setClassroom(labs[1])
-        new_classes.append(cls2)
-        cid += 1
+        if not single_batch and inst_b2 is not None:
+            cls2 = Class(cid, course_b2)
+            cls2.setInstructor(inst_b2)
+            cls2.setSection(Section(b2_id))
+            cls2.setSlot((start_slot, next_slot))
+            cls2.setClassroom(labs[1] if len(labs) > 1 else labs[0])
+            new_classes.append(cls2)
+            cid += 1
 
         assigned_ids.add(start_slot.getId())
         assigned_ids.add(next_slot.getId())
         section_day_labcount[b1_id][lab_day] += 1
-        section_day_labcount[b2_id][lab_day] += 1
+        if not single_batch:
+            section_day_labcount[b2_id][lab_day] += 1
         return new_classes, cid
     return [], class_id_start
 
@@ -1287,22 +1429,33 @@ def _count_tut_placed_for_batch(classes, course_id, batch_id):
 
 
 def repair_individual_assignments(individual, data):
-    """Fill missing theory/TUT/lab slot-hours using tiered relax rules (post-pass)."""
+    """Fill missing theory/TUT/lab slot-hours using tiered relax rules (post-pass).
+    Runs up to 8 inner loops per course to maximise fill rate.
+    """
     classes = individual.classes
     assigned_ids = _collect_assigned_slot_ids(classes)
 
+    # ---- Theory ----
     for course in data.getCourses():
-        if course.getCourseType() in ("L", "TUT"):
+        if course.getCourseType() in ("L", "TUT") or is_course_elective(course):
             continue
         sid = course.getSection().getId()
         need = max(0, int(course.getHoursPerWeek()))
         have = _count_theory_placed_hours(classes, course.getId(), sid)
-        while have < need:
+        inner_tries = 0
+        while have < need and inner_tries < 8:
+            inner_tries += 1
             cid = _next_class_id(classes)
             ncls = None
-            for relaxed, eased in ((False, False), (True, False), (True, True)):
+            for relaxed, eased, relax_sd in (
+                (False, False, False),
+                (True, False, False),
+                (True, True, False),
+                (True, True, True),
+            ):
                 ncls = _try_place_theory_repair(
-                    classes, data, course, assigned_ids, cid, relaxed=relaxed, eased_caps=eased
+                    classes, data, course, assigned_ids, cid,
+                    relaxed=relaxed, eased_caps=eased, relaxed_same_day=relax_sd
                 )
                 if ncls is not None:
                     break
@@ -1312,22 +1465,26 @@ def repair_individual_assignments(individual, data):
             assigned_ids.add(ncls.getSlot().getId())
             have += 1
 
+    # ---- TUT ----
     for course in data.getCourses():
-        if course.getCourseType() != "TUT":
+        if course.getCourseType() != "TUT" or is_course_elective(course):
             continue
         sid = course.getSection().getId()
         b1, b2 = f"{sid} (B1)", f"{sid} (B2)"
         need = max(0, int(course.getHoursPerWeek()))
         have = _count_tut_placed_hours(classes, course.getId(), sid)
-        while have < need:
+        inner_tries = 0
+        while have < need and inner_tries < 8:
+            inner_tries += 1
             bc1 = _count_tut_placed_for_batch(classes, course.getId(), b1)
             bc2 = _count_tut_placed_for_batch(classes, course.getId(), b2)
             batch_id = b1 if bc1 <= bc2 else b2
             cid = _next_class_id(classes)
             ncls = None
-            for relaxed, eased in ((False, False), (True, False), (True, True)):
+            for relaxed, eased in ((False, False), (True, False), (True, True), (True, True)):
                 ncls = _try_place_tut_repair(
-                    classes, data, course, assigned_ids, cid, batch_id, relaxed=relaxed, eased_caps=eased
+                    classes, data, course, assigned_ids, cid, batch_id,
+                    relaxed=relaxed, eased_caps=eased
                 )
                 if ncls is not None:
                     break
@@ -1337,30 +1494,193 @@ def repair_individual_assignments(individual, data):
             assigned_ids.add(ncls.getSlot().getId())
             have += 1
 
+    # ---- Labs ----
     section_ids = {c.getSection().getId() for c in data.getCourses()}
     for sid in section_ids:
         lab_courses = [
             c
             for c in data.getCourses()
-            if c.getSection().getId() == sid and c.getCourseType() == "L" and c.getHoursPerWeek() > 0
+            if c.getSection().getId() == sid and c.getCourseType() == "L" and c.getHoursPerWeek() > 0 and not is_course_elective(c)
         ]
         if not lab_courses:
             continue
+        batches_count = _get_batches_count(data, sid)
         for i, lc in enumerate(lab_courses):
-            if _lab_rows_placed_for_course(classes, lc.getId(), sid) >= 2:
-                continue
-            partner = lab_courses[(i + 1) % len(lab_courses)]
-            cid0 = _next_class_id(classes)
-            placed, _ = _try_place_lab_pair_repair(classes, data, sid, lc, partner, assigned_ids, cid0)
-            if placed:
-                classes.extend(placed)
-                for p in placed:
-                    for s in p.getSlot():
-                        assigned_ids.add(s.getId())
+            needed_rows = 1 if batches_count < 2 else 2
+            inner_tries = 0
+            while _lab_rows_placed_for_course(classes, lc.getId(), sid) < needed_rows and inner_tries < 3:
+                inner_tries += 1
+                partner = lab_courses[(i + 1) % len(lab_courses)]
+                cid0 = _next_class_id(classes)
+                placed, _ = _try_place_lab_pair_repair(
+                    classes, data, sid, lc, partner, assigned_ids, cid0,
+                    batches_count=batches_count
+                )
+                if placed:
+                    classes.extend(placed)
+                    for p in placed:
+                        for s in p.getSlot():
+                            assigned_ids.add(s.getId())
+                else:
+                    break
+
+    # ---- Elective Theory repair ----
+    # Elective theory courses have 6 hours each and are high-value.
+    # If some were missed in init, try to fill them now with relaxed constraints.
+    elec_theory = [
+        c for c in data.getCourses()
+        if c.getCourseType() not in ("L", "TUT") and is_course_elective(c)
+    ]
+    for course in elec_theory:
+        sid = course.getSection().getId()
+        need = max(0, int(course.getHoursPerWeek()))
+        have = _count_theory_placed_hours(classes, course.getId(), sid)
+        inner_tries = 0
+        while have < need and inner_tries < 8:
+            inner_tries += 1
+            cid = _next_class_id(classes)
+            ncls = None
+            for relaxed, eased, relax_sd in (
+                (True, False, False),
+                (True, True, False),
+                (True, True, True),
+            ):
+                ncls = _try_place_theory_repair(
+                    classes, data, course, assigned_ids, cid,
+                    relaxed=relaxed, eased_caps=eased, relaxed_same_day=relax_sd
+                )
+                if ncls is not None:
+                    break
+            if ncls is None:
+                break
+            classes.append(ncls)
+            assigned_ids.add(ncls.getSlot().getId())
+            have += 1
 
     individual.classes = classes
     individual.numClashes = individual.calculateClashes()
     individual.fitness = individual.calculateFitness()
+    # Group elective lab courses by (year_prefix, base_subject_name) — each group
+    # should have exactly one 2-slot window shared across sections of the same year.
+    # If not yet placed for a section, try to place it at a slot where ALL instructors
+    # are free and not double-booked with already-committed elective lab slots.
+    elec_lab_groups = defaultdict(list)   # (year, base_subj) -> [course, ...]
+    for course in data.getCourses():
+        if course.getCourseType() == 'L' and course.getHoursPerWeek() > 0 and is_course_elective(course):
+            key = get_elective_lab_group_key(course)
+            elec_lab_groups[key].append(course)
+
+    # Build a map of slots already used for elective labs (to detect cross-section commits)
+    elec_lab_committed_repair = defaultdict(set)  # instructor_id -> set of slot_ids
+    for cls in classes:
+        if cls.getSlot() is None or not isinstance(cls.getSlot(), tuple):
+            continue
+        if not is_course_elective(cls.getCourse()) or cls.getCourse().getCourseType() != 'L':
+            continue
+        for s in cls.getSlot():
+            elec_lab_committed_repair[cls.getInstructor().getId()].add(s.getId())
+
+    for (year_prefix, base_subj), grp_courses in elec_lab_groups.items():
+        # Group by section: each section needs its own elective lab slot
+        by_section = defaultdict(list)
+        for c in grp_courses:
+            by_section[c.getSection().getId()].append(c)
+
+        for sid, sec_courses in by_section.items():
+            b1_id = f"{sid} (B1)"
+            # Check if already placed for this section
+            already = sum(
+                1 for cls in classes
+                if cls.getCourse().getId() in [c.getId() for c in sec_courses]
+                and isinstance(cls.getSlot(), tuple)
+            )
+            if already >= len(sec_courses):
+                continue
+
+            labs_avail = data.getLabRooms()
+            if len(labs_avail) < len(sec_courses):
+                continue
+
+            pairs = _consecutive_same_day_slot_pairs(data)
+            rnd.shuffle(pairs)
+            for start_slot, next_slot in pairs:
+                if (data.isSlotBlocked(start_slot.getId(), sid, 'L')
+                        or data.isSlotBlocked(next_slot.getId(), sid, 'L')):
+                    continue
+                fixed_prefixes = Section.fixed_days.get(sid)
+                if fixed_prefixes and get_day_prefix(start_slot.getId()) in fixed_prefixes:
+                    continue
+
+                # Check section not already busy at this slot
+                section_ids_check = {sid, b1_id, f"{sid} (B2)"}
+                sec_busy = any(
+                    cls2.getSlot() is not None and cls2.getSection().getId() in section_ids_check
+                    and any(s.getId() in (start_slot.getId(), next_slot.getId())
+                            for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()]))
+                    for cls2 in classes
+                )
+                if sec_busy:
+                    continue
+
+                # Collect globally busy instructors at this slot
+                globally_busy_insts = {
+                    cls2.getInstructor().getId()
+                    for cls2 in classes
+                    if cls2.getSlot() is not None and cls2.getInstructor() is not None
+                    and any(s.getId() in (start_slot.getId(), next_slot.getId())
+                            for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()]))
+                }
+                # Add cross-section elective lab commitments
+                for inst_id, committed_slots in elec_lab_committed_repair.items():
+                    if start_slot.getId() in committed_slots or next_slot.getId() in committed_slots:
+                        globally_busy_insts.add(inst_id)
+
+                used_labs = {
+                    cls2.getClassroom().getId()
+                    for cls2 in classes
+                    if cls2.getSlot() is not None and isinstance(cls2.getSlot(), tuple)
+                    and cls2.getClassroom() is not None
+                    and any(s.getId() in (start_slot.getId(), next_slot.getId()) for s in cls2.getSlot())
+                }
+                avail_labs = [l for l in labs_avail if l.getId() not in used_labs]
+                if len(avail_labs) < len(sec_courses):
+                    continue
+
+                # Try to find conflict-free instructor for each parallel elective lab
+                selected = []
+                locally_reserved = set()
+                all_good = True
+                for course in sec_courses:
+                    possible = [
+                        i for i in course.getInstructors()
+                        if not data.isInstructorUnavailable(i.getId(), start_slot.getId())
+                        and not data.isInstructorUnavailable(i.getId(), next_slot.getId())
+                        and i.getId() not in globally_busy_insts
+                        and i.getId() not in locally_reserved
+                    ]
+                    if not possible:
+                        all_good = False; break
+                    chosen = possible[0]
+                    selected.append((course, chosen))
+                    locally_reserved.add(chosen.getId())
+
+                if not all_good or len(selected) != len(sec_courses):
+                    continue
+
+                cid = _next_class_id(classes)
+                for (course, inst), lab in zip(selected, avail_labs):
+                    cls_new = Class(cid, course)
+                    cls_new.setSection(Section(b1_id))
+                    cls_new.setSlot((start_slot, next_slot))
+                    cls_new.setInstructor(inst)
+                    cls_new.setClassroom(lab)
+                    classes.append(cls_new)
+                    cid += 1
+                    elec_lab_committed_repair[inst.getId()].add(start_slot.getId())
+                    elec_lab_committed_repair[inst.getId()].add(next_slot.getId())
+                    assigned_ids.add(start_slot.getId())
+                    assigned_ids.add(next_slot.getId())
+                break
 
 
 def schedule_selection_key(individual, data):
@@ -1439,6 +1759,13 @@ class ModifiedInput:
         self._required_slot_hours_raw = 0
         self._required_by_type_raw = defaultdict(int)
         self._required_by_course_raw = defaultdict(int)
+        # Global room-type blocking: theory-fixed slots keep lab rooms vacant;
+        # lab-fixed slots keep classrooms vacant at those times.
+        self._global_theory_fixed_slots = set()  # labs blocked here
+        self._global_lab_fixed_slots = set()     # classrooms blocked here
+        self._global_all_fixed_slots = set()     # ALL rooms blocked here (fixed slot hours)
+        # BatchesCount per section (read from Sections sheet, default 2)
+        self._section_batches_count = {}
         
         # Load Excel data
         df_instructors = pd.read_excel(excel_path, sheet_name='Instructors')
@@ -1457,8 +1784,16 @@ class ModifiedInput:
             
         # Create sections
         for _, row in df_sections.iterrows():
-            section_id = str(row['SectionID']); 
+            if pd.isna(row.get('SectionID', None)): continue
+            section_id = str(row['SectionID']).strip(); 
             section = Section(section_id)
+            # Read BatchesCount dynamically (default 2 if missing/NaN)
+            batches_raw = row.get('BatchesCount', 2)
+            try:
+                batches_count = int(batches_raw) if not pd.isna(batches_raw) else 2
+            except (ValueError, TypeError):
+                batches_count = 2
+            self._section_batches_count[section_id] = max(1, batches_count)
             raw_fixed_day = row.get('FixedDay')
             fixed_prefixes = set()
             if not pd.isna(raw_fixed_day):
@@ -1561,7 +1896,8 @@ class ModifiedInput:
             self._labrooms.append(Classroom(lab_id, available_days))
             
         # Process fixed slots from frontend data
-        for section_id, slots_data in fixed_slots_data.items():
+        for section_id_key, slots_data in fixed_slots_data.items():
+            section_id_list = [s.strip() for s in str(section_id_key).split(',')]
             theory_slots = set()
             lab_slots = set()
             for slot_data in slots_data:
@@ -1576,22 +1912,37 @@ class ModifiedInput:
                         theory_slots.update(parsed_slots)
                     else:
                         lab_slots.update(parsed_slots)
-                        
+            
+            # Accumulate global room-type blocking
             if theory_slots:
-                self._section_fixed_theory[section_id] = theory_slots
+                self._global_theory_fixed_slots.update(theory_slots)  # labs kept vacant here
+                self._global_all_fixed_slots.update(theory_slots)     # all rooms blocked during fixed hours
             if lab_slots:
-                self._section_fixed_lab[section_id] = lab_slots
+                self._global_lab_fixed_slots.update(lab_slots)        # classrooms kept vacant here
+                self._global_all_fixed_slots.update(lab_slots)        # all rooms blocked during fixed hours
+            for section_id in section_id_list:
+                if section_id:
+                    if theory_slots:
+                        self._section_fixed_theory.setdefault(section_id, set()).update(theory_slots)
+                    if lab_slots:
+                        self._section_fixed_lab.setdefault(section_id, set()).update(lab_slots)
 
-        # Pre-assigned lectures: block these slots for the section (theory) so the generator
+        # Pre-assigned lectures: block these slots for the section so the generator
         # does not place another class for the same section at the same time.
+        # Block both theory and lab slot types so the pre-assigned slot stays clear.
         for item in (manual_allocations_data or []):
             section_id = str(item.get('section_id', '')).strip()
             day = str(item.get('day', '')).strip().lower()
             time_range = str(item.get('time_range', '')).strip()
+            pre_type = str(item.get('type', 'T')).strip().upper()
             if section_id and day and time_range:
                 parsed = parse_fixed_slot_input(f"{day} ({time_range})")
                 if parsed:
+                    # Block for theory/TUT placements always
                     self._section_fixed_theory.setdefault(section_id, set()).update(parsed)
+                    # If the pre-assigned slot is a lab, also block lab slot usage
+                    if pre_type == 'L':
+                        self._section_fixed_lab.setdefault(section_id, set()).update(parsed)
 
     def getClassrooms(self): return self._classrooms
     def getLabRooms(self): return self._labrooms
@@ -1602,19 +1953,34 @@ class ModifiedInput:
     def getRequiredSlotHoursRaw(self): return self._required_slot_hours_raw
     def getRequiredByTypeRaw(self): return dict(self._required_by_type_raw)
     def getRequiredByCourseRaw(self): return dict(self._required_by_course_raw)
+    def getBatchesCount(self, section_id): return self._section_batches_count.get(section_id, 2)
+    def getGlobalTheoryFixedSlots(self): return self._global_theory_fixed_slots
+    def getGlobalLabFixedSlots(self): return self._global_lab_fixed_slots
+    def getGlobalAllFixedSlots(self): return self._global_all_fixed_slots
     
     def isSlotBlocked(self, slot_id, section_id=None, course_type=None):
-        for sid, slots in self._section_fixed_theory.items():
-            if course_type in ("T", "TUT") and slot_id in slots:
-                return True
-        for sid, slots in self._section_fixed_lab.items():
-            if course_type == "L" and slot_id in slots:
-                return True
         if section_id:
-            if course_type in ("T", "TUT") and slot_id in self._section_fixed_lab.get(section_id, set()):
-                return True
-            if course_type == "L" and slot_id in self._section_fixed_theory.get(section_id, set()):
-                return True
+            if course_type in ("T", "TUT"):
+                if slot_id in self._section_fixed_theory.get(section_id, set()):
+                    return True
+            if course_type == "L":
+                if slot_id in self._section_fixed_lab.get(section_id, set()):
+                    return True
+        else:
+            for sid, slots in self._section_fixed_theory.items():
+                if course_type in ("T", "TUT") and slot_id in slots:
+                    return True
+            for sid, slots in self._section_fixed_lab.items():
+                if course_type == "L" and slot_id in slots:
+                    return True
+        # Global room-type blocking: theory-fixed slots block labs; lab-fixed slots block classrooms
+        if course_type == "L" and slot_id in self._global_theory_fixed_slots:
+            return True  # lab rooms kept vacant at theory-fixed slots
+        if course_type in ("T", "TUT") and slot_id in self._global_lab_fixed_slots:
+            return True  # classrooms kept vacant at lab-fixed slots
+        # Block ALL scheduling during globally fixed slot hours
+        if slot_id in self._global_all_fixed_slots:
+            return True
         return False
 
     def getBlockedSlots(self, section_id=None):
@@ -1650,21 +2016,142 @@ class Individual:
         section_day_labcount = {}
         section_day_counts = {}
 
-        # Each course respects its section's blocked slots
+        # elective_lab_courses: key = section_id → list of elective lab courses for that section.
+        # Within a section, all elective labs run IN PARALLEL at the SAME slot (students pick one).
+        # Across sections of the same year, each section gets a DIFFERENT slot to avoid faculty
+        # conflicts (same instructor teaches ADSA Lab to 3_1 at slot X, then 3_2 at slot Y).
+        # We track elec_lab_instructor_slots: instructor_id → set of slot_ids already committed to
+        # elective labs, so we never double-book I3 or I4 across sections.
+        elective_lab_courses = {}   # section_id → [course, ...]
         for course in data.getCourses():
             sid = course.getSection().getId()
             section_blocked = data.getBlockedSlots(sid)
             assigned_slots.update(section_blocked)
             if course.getCourseType() == 'L' and course.getHoursPerWeek() > 0:
-                section_lab_courses.setdefault(sid, []).append(course)
+                if is_course_elective(course):
+                    elective_lab_courses.setdefault(sid, []).append(course)
+                else:
+                    section_lab_courses.setdefault(sid, []).append(course)
+
+        # LAB ELECTIVES processing
+        # Strategy:
+        #   • Group by SECTION — each section's elective labs run in parallel at the same 2-slot window.
+        #     (e.g. 3_1: ADSA Lab ∥ HMI Lab at slot X; 3_2: ADSA Lab ∥ HMI Lab at slot Y)
+        #   • Within a section, all elective lab instructors must be free at the chosen slot AND
+        #     not already committed to another section's elective lab at that same slot.
+        #   • We maintain elec_lab_committed: instructor_id → set of slot_ids used for elective labs
+        #     across ALL sections processed so far, preventing I3/I4 from being double-booked.
+        elec_lab_committed = defaultdict(set)   # instructor_id → set of slot_ids used for elec labs
+
+        for sid, elec_labs in elective_lab_courses.items():
+            if not elec_labs: continue
+            max_hours = max(c.getHoursPerWeek() for c in elec_labs)
+            hours_placed = 0
+            pair_list = _consecutive_same_day_slot_pairs(data)
+            rnd.shuffle(pair_list)
+
+            for start_slot, next_slot in pair_list:
+                if hours_placed >= max_hours: break
+
+                # Section-level slot availability
+                all_good = True
+                if (data.isSlotBlocked(start_slot.getId(), sid, 'L')
+                        or data.isSlotBlocked(next_slot.getId(), sid, 'L')):
+                    continue
+
+                labs_avail = data.getLabRooms()
+                if len(labs_avail) < len(elec_labs):
+                    continue
+
+                used_labs = {
+                    cls2.getClassroom().getId()
+                    for cls2 in classes
+                    if cls2.getSlot() is not None and isinstance(cls2.getSlot(), tuple)
+                    and cls2.getClassroom() is not None
+                    and (cls2.getSlot()[0].getId() == start_slot.getId()
+                         or cls2.getSlot()[1].getId() == next_slot.getId())
+                }
+                avail_labs = [l for l in labs_avail if l.getId() not in used_labs]
+                if len(avail_labs) < len(elec_labs):
+                    continue
+
+                # Build set of instructors busy at this slot:
+                # (a) already-placed classes globally, (b) elective labs committed in other sections
+                globally_busy_insts = {
+                    cls2.getInstructor().getId()
+                    for cls2 in classes
+                    if cls2.getSlot() is not None and cls2.getInstructor() is not None
+                    and any(s.getId() in (start_slot.getId(), next_slot.getId())
+                            for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()]))
+                }
+                # Add cross-section elective lab commitments
+                for inst_id, committed_slots in elec_lab_committed.items():
+                    if start_slot.getId() in committed_slots or next_slot.getId() in committed_slots:
+                        globally_busy_insts.add(inst_id)
+
+                # Try to assign a unique, conflict-free instructor to each parallel elective lab
+                selected_instructors = []
+                locally_reserved = set()   # instructor ids chosen for THIS section at THIS slot
+                for course in elec_labs:
+                    possible_instructors = [
+                        i for i in course.getInstructors()
+                        if not data.isInstructorUnavailable(i.getId(), start_slot.getId())
+                        and not data.isInstructorUnavailable(i.getId(), next_slot.getId())
+                    ]
+                    best_inst = None
+                    for inst in possible_instructors:
+                        if inst.getId() in globally_busy_insts:
+                            continue
+                        if inst.getId() in locally_reserved:
+                            continue
+                        best_inst = inst
+                        break
+
+                    if not best_inst:
+                        all_good = False; break
+                    selected_instructors.append(best_inst)
+                    locally_reserved.add(best_inst.getId())
+
+                # Belt-and-suspenders: if the loop completed normally but didn't
+                # collect enough instructors (shouldn't happen, but guards any edge case)
+                if all_good and len(selected_instructors) < len(elec_labs):
+                    all_good = False
+
+                # Safety guard: re-verify both lists are long enough before placement.
+                # avail_labs or selected_instructors could be shorter than elec_labs
+                # if a concurrent modification or logic edge-case shortened them.
+                if all_good and (
+                    len(selected_instructors) >= len(elec_labs)
+                    and len(avail_labs) >= len(elec_labs)
+                ):
+                    for inst, course, lab in zip(selected_instructors, elec_labs, avail_labs):
+                        cls = Class(class_id, course)
+                        cls.setSection(course.getSection())
+                        cls.setSlot((start_slot, next_slot))
+                        cls.setInstructor(inst)
+                        cls.setClassroom(lab)
+                        classes.append(cls)
+                        class_id += 1
+                        # Commit this instructor to these slots globally for elective labs
+                        elec_lab_committed[inst.getId()].add(start_slot.getId())
+                        elec_lab_committed[inst.getId()].add(next_slot.getId())
+                    assigned_slots.add(start_slot.getId())
+                    assigned_slots.add(next_slot.getId())
+                    hours_placed += 2
 
         # Lab courses processing
         for sid, lab_courses in section_lab_courses.items():
             b1_id = f"{sid} (B1)"
             b2_id = f"{sid} (B2)"
+            batches_count = _get_batches_count(data, sid)
             max_labs_per_day = _max_labs_per_day_for_section(data, sid)
+            # If only 1 batch (e.g. NEP half-class intern), skip B2 lab scheduling
+            if batches_count < 2:
+                lab_courses = lab_courses  # only B1 labs scheduled below
+                b2_id = None  # signals single-batch mode
             section_last_slot_index[b1_id] = 0
-            section_last_slot_index[b2_id] = 0
+            if b2_id is not None:
+                section_last_slot_index[b2_id] = 0
             shuffled_courses = lab_courses.copy()
             rnd.shuffle(shuffled_courses)
 
@@ -1676,7 +2163,7 @@ class Individual:
                 if len(labs) < 2:
                     continue
 
-                def try_lab_at(start_slot, next_slot):
+                def try_lab_at(start_slot, next_slot, relax_lab_limit=False):
                     nonlocal placed, class_id
                     fixed_prefixes = Section.fixed_days.get(sid)
                     if fixed_prefixes and get_day_prefix(start_slot.getId()) in fixed_prefixes:
@@ -1685,9 +2172,11 @@ class Individual:
                             or data.isSlotBlocked(next_slot.getId(), sid, course_b1.getCourseType())):
                         return False
                     lab_day = start_slot.getId()[:-1]
+                    b2_limit_ok = (b2_id is None or
+                        section_day_labcount.get(b2_id, {}).get(lab_day, 0) < max_labs_per_day)
                     if (
                         section_day_labcount.get(b1_id, {}).get(lab_day, 0) >= max_labs_per_day
-                        or section_day_labcount.get(b2_id, {}).get(lab_day, 0) >= max_labs_per_day
+                        or not b2_limit_ok
                     ):
                         return False
                     if start_slot.getId() in assigned_slots or next_slot.getId() in assigned_slots:
@@ -1697,17 +2186,24 @@ class Individual:
                         if not data.isInstructorUnavailable(i.getId(), start_slot.getId())
                         and not data.isInstructorUnavailable(i.getId(), next_slot.getId())
                     ]
-                    instructors_b2 = [
-                        i for i in course_b2.getInstructors()
-                        if not data.isInstructorUnavailable(i.getId(), start_slot.getId())
-                        and not data.isInstructorUnavailable(i.getId(), next_slot.getId())
-                    ]
-                    if not instructors_b1 or not instructors_b2:
+                    if not instructors_b1:
                         return False
+                    inst_b1 = instructors_b1[0] if len(instructors_b1) >= 2 else rnd.choice(instructors_b1)
+                    # Single-batch mode: skip B2 entirely
+                    if b2_id is None:
+                        inst_b2 = None
+                        instructors_b2 = []
+                    else:
+                        instructors_b2 = [
+                            i for i in course_b2.getInstructors()
+                            if not data.isInstructorUnavailable(i.getId(), start_slot.getId())
+                            and not data.isInstructorUnavailable(i.getId(), next_slot.getId())
+                        ]
+                        if not instructors_b2:
+                            return False
+                        inst_b2 = instructors_b2[1] if len(instructors_b2) >= 2 else rnd.choice(instructors_b2)
 
                     # Enforce break<=1h + max continuous teaching for LAB placements too.
-                    inst_b1 = instructors_b1[0] if len(instructors_b1) >= 2 else rnd.choice(instructors_b1)
-                    inst_b2 = instructors_b2[1] if len(instructors_b2) >= 2 else rnd.choice(instructors_b2)
 
                     lab_day_prefix = get_day_prefix(start_slot.getId())
                     MAX_SECTION_DAILY = 8
@@ -1732,20 +2228,23 @@ class Individual:
                         and get_day_prefix(s.getId()) == lab_day_prefix
                     )
 
-                    fac_b2_indices = sorted(
-                        s.getIndex()
-                        for cls2 in classes
-                        for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()])
-                        if cls2.getSlot() is not None
-                        and cls2.getInstructor().getId() == inst_b2.getId()
-                        and get_day_prefix(s.getId()) == lab_day_prefix
-                    )
+                    # Single-batch: skip B2 faculty load checks entirely
+                    fac_b2_indices = []
+                    if b2_id is not None and inst_b2 is not None:
+                        fac_b2_indices = sorted(
+                            s.getIndex()
+                            for cls2 in classes
+                            for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()])
+                            if cls2.getSlot() is not None
+                            and cls2.getInstructor().getId() == inst_b2.getId()
+                            and get_day_prefix(s.getId()) == lab_day_prefix
+                        )
 
                     if len(sec_day_indices) + 2 > MAX_SECTION_DAILY:
                         return False
                     if len(fac_b1_indices) + 2 > MAX_FACULTY_DAILY:
                         return False
-                    if len(fac_b2_indices) + 2 > MAX_FACULTY_DAILY:
+                    if b2_id is not None and len(fac_b2_indices) + 2 > MAX_FACULTY_DAILY:
                         return False
 
                     def violates_gap_and_streak(idxs):
@@ -1769,12 +2268,17 @@ class Individual:
                     if violates_gap_and_streak(fac_b2_indices + [start_slot.getIndex(), next_slot.getIndex()]):
                         return False
 
+                    if not relax_lab_limit:
+                        # Schedule no more than the section's max lab allowed daily limit
+                        if section_day_labcount.get(b1_id, {}).get(lab_day, 0) >= max_labs_per_day:
+                            return False
+                        if section_day_labcount.get(b2_id, {}).get(lab_day, 0) >= max_labs_per_day:
+                            return False
+
                     assigned_slots.add(start_slot.getId())
                     assigned_slots.add(next_slot.getId())
                     section_day_labcount.setdefault(b1_id, {}).setdefault(lab_day, 0)
-                    section_day_labcount.setdefault(b2_id, {}).setdefault(lab_day, 0)
                     section_day_labcount[b1_id][lab_day] += 1
-                    section_day_labcount[b2_id][lab_day] += 1
                     cls1 = Class(class_id, course_b1)
                     cls1.setInstructor(inst_b1)
                     cls1.setSection(Section(b1_id))
@@ -1782,19 +2286,22 @@ class Individual:
                     cls1.setClassroom(labs[0])
                     classes.append(cls1)
                     class_id += 1
-                    cls2 = Class(class_id, course_b2)
-                    cls2.setInstructor(inst_b2)
-                    cls2.setSection(Section(b2_id))
-                    cls2.setSlot((start_slot, next_slot))
-                    cls2.setClassroom(labs[1])
-                    classes.append(cls2)
-                    class_id += 1
+                    if b2_id is not None and inst_b2 is not None:
+                        section_day_labcount.setdefault(b2_id, {}).setdefault(lab_day, 0)
+                        section_day_labcount[b2_id][lab_day] += 1
+                        cls2 = Class(class_id, course_b2)
+                        cls2.setInstructor(inst_b2)
+                        cls2.setSection(Section(b2_id))
+                        cls2.setSlot((start_slot, next_slot))
+                        cls2.setClassroom(labs[1] if len(labs) > 1 else labs[0])
+                        classes.append(cls2)
+                        class_id += 1
                     return True
 
                 pair_list = _consecutive_same_day_slot_pairs(data)
                 rnd.shuffle(pair_list)
                 for start_slot, next_slot in pair_list:
-                    if try_lab_at(start_slot, next_slot):
+                    if try_lab_at(start_slot, next_slot, relax_lab_limit=False):
                         placed = True
                         break
                 if not placed:
@@ -1806,7 +2313,8 @@ class Individual:
                         next_slot = data.getSlots()[next_idx]
                         if start_slot.getId()[:-1] != next_slot.getId()[:-1]:
                             continue
-                        if try_lab_at(start_slot, next_slot):
+                        relax_now = attempt > (LAB_RANDOM_ATTEMPTS // 2)
+                        if try_lab_at(start_slot, next_slot, relax_lab_limit=relax_now):
                             placed = True
                             break
 
@@ -1821,7 +2329,7 @@ class Individual:
             for batch_id in [b1_id, b2_id]:
                 placed = False
 
-                def try_tut_slot(s1):
+                def try_tut_slot(s1, relax_now=False):
                     nonlocal placed, class_id
                     fixed_prefixes = Section.fixed_days.get(sid)
                     if fixed_prefixes and get_day_prefix(s1.getId()) in fixed_prefixes:
@@ -1863,10 +2371,14 @@ class Individual:
                     )
                     if instructor_busy or section_busy:
                         return False
-                    if not is_slot_assignable(classes, sid, instructor.getId(), s1):
+                    if not is_slot_assignable(classes, sid, instructor.getId(), s1, relaxed=relax_now):
                         return False
                     day_prefix = s1.getId()[:-1]
+                    _batches_tut = _get_batches_count(data, sid)
                     valid_rooms = [room for room in data.getClassrooms() if day_prefix in room_day_prefix(room)]
+                    # Single-batch overflow: use lab rooms for TUT if classrooms full
+                    if not valid_rooms and _batches_tut < 2:
+                        valid_rooms = [room for room in data.getLabRooms() if day_prefix in room_day_prefix(room)]
                     if not valid_rooms:
                         return False
                     cls = Class(class_id, course)
@@ -1883,19 +2395,141 @@ class Individual:
                 slot_order = list(sorted(data.getSlots(), key=lambda s: s.getIndex()))
                 rnd.shuffle(slot_order)
                 for s1 in slot_order:
-                    if try_tut_slot(s1):
+                    if try_tut_slot(s1, relax_now=False):
                         break
                 if not placed:
                     for attempt in range(TUT_RANDOM_ATTEMPTS):
                         s1 = rnd.choice(data.getSlots())
-                        if try_tut_slot(s1):
+                        relax_now = attempt > (TUT_RANDOM_ATTEMPTS // 2)
+                        if try_tut_slot(s1, relax_now=relax_now):
                             break
+
+        # THEORY ELECTIVES processing
+        elective_theory_courses = [c for c in data.getCourses() if c.getCourseType() not in ['L', 'TUT'] and is_course_elective(c)]
+        elective_theory_groups = defaultdict(list)
+        for c in elective_theory_courses:
+            grp_key = get_elective_theory_group_key(c)
+            elective_theory_groups[grp_key].append(c)
+
+        section_day_counts = {}
+        for grp_key, block_courses in elective_theory_groups.items():
+            if not block_courses: continue
+            max_hours = max(c.getHoursPerWeek() for c in block_courses)
+            hours_remaining = max_hours
+            attempts = 0
+            # Elective theory groups need extra attempts: they must satisfy ALL parallel
+            # sections simultaneously at one slot → harder than single-section theory.
+            MAX_ATTEMPTS = max(THEORY_INIT_MAX_ATTEMPTS, 1200)
+            
+            slot_base = list(sorted(data.getSlots(), key=lambda s: s.getIndex()))
+            
+            while hours_remaining > 0 and attempts < MAX_ATTEMPTS:
+                attempts += 1
+                slot_scan = slot_base[:]
+                rnd.shuffle(slot_scan)
+                
+                for s1 in slot_scan:
+                    s_day = s1.getId()[:-1]
+                    all_good = True
+                    selected_instructors = []
+                    
+                    for course in block_courses:
+                        sid = course.getSection().getId()
+                        fixed_prefixes = Section.fixed_days.get(sid)
+                        if fixed_prefixes and get_day_prefix(s1.getId()) in fixed_prefixes:
+                            all_good = False; break
+                        if s1.getId() in data.getBlockedSlots(sid):
+                            all_good = False; break
+                        if data.isSlotBlocked(s1.getId(), sid, course.getCourseType()):
+                            all_good = False; break
+                        if _has_adjacent_same_course(classes, course.getId(), sid, s1):
+                            all_good = False; break
+                        
+                        section_day_counts.setdefault(sid, {})
+                        if section_day_counts[sid].get(s_day, 0) >= 6:
+                            all_good = False; break
+                    
+                    if not all_good: continue
+                    
+                    day_prefix = s1.getId()[:-1]
+                    combined_rooms = data.getClassrooms() + data.getLabRooms()
+                    used_rooms = {
+                        cls2.getClassroom().getId()
+                        for cls2 in classes
+                        if cls2.getSlot() is not None and cls2.getClassroom() is not None
+                        and any(s.getId() == s1.getId() for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()]))
+                    }
+                    avail_rooms = [r for r in combined_rooms if day_prefix in room_day_prefix(r) and r.getId() not in used_rooms]
+                    unique_subjects = list(dict.fromkeys(get_elective_base_name(c) for c in block_courses))
+                    if len(avail_rooms) < len(unique_subjects):
+                        continue
+                        
+                    # Instructors busy in NON-elective classes at this slot
+                    non_elec_busy_insts = {
+                        cls2.getInstructor().getId()
+                        for cls2 in classes
+                        if cls2.getSlot() is not None and cls2.getInstructor() is not None
+                        and not is_course_elective(cls2.getCourse())
+                        and any(s.getId() == s1.getId() for s in
+                            (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()]))
+                    }
+                    
+                    subj_to_inst = {}
+                    subj_to_room = {}
+                    
+                    for idx, subj in enumerate(unique_subjects):
+                        subj_to_room[subj] = avail_rooms[idx]
+                        
+                        subj_courses = [c for c in block_courses if get_elective_base_name(c) == subj]
+                        course = subj_courses[0]
+                        sid = course.getSection().getId()
+                        
+                        possible_instructors = [
+                            inst for inst in course.getInstructors()
+                            if not data.isInstructorUnavailable(inst.getId(), s1.getId())
+                        ]
+
+                        best_inst = None
+                        for inst in possible_instructors:
+                            if inst.getId() in non_elec_busy_insts:
+                                continue
+                            if inst.getId() in [i.getId() for i in subj_to_inst.values()]:
+                                continue
+                            # Same instructor teaches parallel sections at the same slot (shared lecture).
+                            if is_slot_assignable(classes, sid, inst.getId(), s1, max_section_daily=8, max_faculty_daily=6, relaxed=True):
+                                best_inst = inst
+                                break
+
+                        if not best_inst:
+                            all_good = False
+                            break
+                        subj_to_inst[subj] = best_inst
+                        
+                    if not all_good:
+                        continue
+                        
+                    for course in block_courses:
+                        cls = Class(class_id, course)
+                        cls.setSection(course.getSection())
+                        cls.setSlot(s1)
+                        subj = get_elective_base_name(course)
+                        cls.setInstructor(subj_to_inst[subj])
+                        cls.setClassroom(subj_to_room[subj])
+                        
+                        sid = course.getSection().getId()
+                        assigned_slots.add(s1.getId())
+                        section_day_counts[sid][s_day] = section_day_counts[sid].get(s_day, 0) + 1
+                        classes.append(cls)
+                        class_id += 1
+                        
+                    hours_remaining -= 1
+                    break
 
         # THEORY processing
         section_day_subjects = {}
         slot_base = list(sorted(data.getSlots(), key=lambda s: s.getIndex()))
         for course in data.getCourses():
-            if course.getCourseType() in ['L', 'TUT']:
+            if course.getCourseType() in ['L', 'TUT'] or is_course_elective(course):
                 continue
             sid = course.getSection().getId()
             hours_remaining = course.getHoursPerWeek()
@@ -1907,9 +2541,9 @@ class Individual:
                 cls.setSection(course.getSection())
                 placed = False
 
-                relax_same_subject = attempts > max(350, MAX_ATTEMPTS * 3 // 10)
-                relax_gap = attempts > max(280, MAX_ATTEMPTS // 4)
-                relax_daily_limit = attempts > max(450, MAX_ATTEMPTS * 2 // 5)
+                relax_same_subject = attempts > max(200, MAX_ATTEMPTS * 2 // 10)
+                relax_gap = attempts > max(150, MAX_ATTEMPTS // 5)
+                relax_daily_limit = attempts > max(300, MAX_ATTEMPTS * 3 // 10)
 
                 slot_scan = slot_base[:]
                 rnd.shuffle(slot_scan)
@@ -1976,23 +2610,29 @@ class Individual:
 
                     selected_instructor = None
                     for inst in possible_instructors:
-                        if is_slot_assignable(classes, sid, inst.getId(), s1):
+                        if is_slot_assignable(classes, sid, inst.getId(), s1, max_section_daily=8, max_faculty_daily=5, relaxed=relax_gap):
                             selected_instructor = inst
                             break
                     if selected_instructor is None:
                         continue
 
                     day_prefix = s1.getId()[:-1]
-                    combined_rooms = data.getClassrooms() + data.getLabRooms() if course.getId() == "DEPT_ELEC" else data.getClassrooms()
-                    valid_rooms = [
-                        room for room in combined_rooms
-                        if day_prefix in room_day_prefix(room) and not any(
-                            cls2.getSlot() is not None and
-                            any(s.getId() == s1.getId() for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()])) and
-                            cls2.getClassroom().getId() == room.getId()
-                            for cls2 in classes
-                        )
-                    ]
+                    _batches_t = _get_batches_count(data, sid)
+                    _base_pool = data.getClassrooms() + data.getLabRooms() if course.getId() == "DEPT_ELEC" else data.getClassrooms()
+                    def _free_theory_rooms(pool):
+                        return [
+                            room for room in pool
+                            if day_prefix in room_day_prefix(room) and not any(
+                                cls2.getSlot() is not None and
+                                any(s.getId() == s1.getId() for s in (cls2.getSlot() if isinstance(cls2.getSlot(), tuple) else [cls2.getSlot()])) and
+                                cls2.getClassroom().getId() == room.getId()
+                                for cls2 in classes
+                            )
+                        ]
+                    valid_rooms = _free_theory_rooms(_base_pool)
+                    # Single-batch overflow: use lab rooms for theory if classrooms full
+                    if not valid_rooms and _batches_t < 2 and course.getId() != "DEPT_ELEC":
+                        valid_rooms = _free_theory_rooms(data.getLabRooms())
                     if not valid_rooms:
                         continue
 
@@ -2000,7 +2640,9 @@ class Individual:
                     cls.setInstructor(selected_instructor)
                     cls.setClassroom(rnd.choice(valid_rooms))
                     section_day_subjects.setdefault(sid, {}).setdefault(s_day, set()).add(course.getId())
-                    assigned_slots.add(s1.getId())
+                    # Fix: do NOT add to global assigned_slots — theory conflict detection
+                    # is handled by instructor_busy + section_busy checks on `classes`.
+                    # Adding here wrongly prevents other sections from using the same slot.
                     section_day_counts[sid][s_day] = section_day_counts[sid].get(s_day, 0) + 1
                     hours_remaining -= 1
                     placed = True
@@ -2029,8 +2671,19 @@ class Individual:
                 s1 = c1.getSlot() if isinstance(c1.getSlot(), tuple) else (c1.getSlot(),)
                 s2 = c2.getSlot() if isinstance(c2.getSlot(), tuple) else (c2.getSlot(),)
                 if any(x is not None and y is not None and x == y for x in s1 for y in s2):
-                    if c1.getInstructor() == c2.getInstructor() or c1.getClassroom() == c2.getClassroom() or c1.getSection() == c2.getSection():
+                    both_elec = is_course_elective(c1.getCourse()) and is_course_elective(c2.getCourse())
+                    same_elec_subj = (both_elec and
+                        get_elective_base_name(c1.getCourse()) == get_elective_base_name(c2.getCourse()))
+                    if c1.getInstructor() == c2.getInstructor():
+                        # Same instructor teaching same elective subject to parallel sections = shared lecture, not a conflict
+                        if not same_elec_subj:
+                            clashes += 1
+                    elif c1.getClassroom() == c2.getClassroom():
                         clashes += 1
+                    elif c1.getSection() == c2.getSection():
+                        # Two electives for same section at same slot = student picks one, not a conflict
+                        if not both_elec:
+                            clashes += 1
         return clashes
 
     def calculateFitness(self):
@@ -2089,21 +2742,39 @@ class Individual:
                 slots = c.getSlot() if isinstance(c.getSlot(), tuple) else (c.getSlot(),)
                 conflict = False
                 for s in slots:
+                    # Allow same instructor+slot for elective courses of the same subject (shared lecture)
                     if (c.getInstructor().getId(), s.getId()) in assigned_instructors:
-                        conflict = True
-                        break
+                        if not is_course_elective(c.getCourse()):
+                            conflict = True; break
+                        # It's elective - only conflict if a NON-elective or DIFFERENT elective subject
+                        # already holds that instructor slot. Check by seeing if an elective same-subject
+                        # class already placed it (allowed) vs anything else (conflict).
+                        already_placed_same_subj = any(
+                            getattr(prev, '_elec_subj', None) == get_elective_base_name(c.getCourse())
+                            and prev.getInstructor().getId() == c.getInstructor().getId()
+                            and prev.getSlot() is not None
+                            and any(ps.getId() == s.getId() for ps in (prev.getSlot() if isinstance(prev.getSlot(), tuple) else (prev.getSlot(),)))
+                            for prev in to_keep
+                        )
+                        if not already_placed_same_subj:
+                            conflict = True; break
                     if c.getClassroom() and (c.getClassroom().getId(), s.getId()) in assigned_rooms:
                         conflict = True
                         break
                     if c.getSection() and (c.getSection().getId(), s.getId()) in assigned_sections:
-                        conflict = True
-                        break
+                        if not is_course_elective(c.getCourse()):
+                            conflict = True; break
                 if conflict: continue
                 for s in slots:
-                    assigned_instructors.add((c.getInstructor().getId(), s.getId()))
+                    if not is_course_elective(c.getCourse()):
+                        assigned_instructors.add((c.getInstructor().getId(), s.getId()))
+                    else:
+                        # For electives: mark the instructor slot only if not same-subject (to allow parallel sections)
+                        c._elec_subj = get_elective_base_name(c.getCourse())
+                        assigned_instructors.add((c.getInstructor().getId(), s.getId()))
                     if c.getClassroom():
                         assigned_rooms.add((c.getClassroom().getId(), s.getId()))
-                    if c.getSection():
+                    if c.getSection() and not is_course_elective(c.getCourse()):
                         assigned_sections.add((c.getSection().getId(), s.getId()))
             to_keep.append(c)
         child.classes = to_keep
@@ -2183,11 +2854,13 @@ def generate_timetable():
         )
         
         pop_size = max(1, min(WEB_SCHEDULE_POPULATION, 8))
-        target_accuracy = max(0.0, min(100.0, float(os.environ.get("TIMETABLE_TARGET_ACCURACY", "96"))))
-        boost_trials = max(0, int(os.environ.get("TIMETABLE_BOOST_TRIALS", "4")))
+        target_accuracy = max(0.0, min(100.0, float(os.environ.get("TIMETABLE_TARGET_ACCURACY", "93"))))
+        boost_trials = max(0, int(os.environ.get("TIMETABLE_BOOST_TRIALS", "8")))
         population = Population(pop_size, data)
         schedules = population.getSchedules()
+        # Apply double repair to every individual so all population members start strong
         for ind in schedules:
+            repair_individual_assignments(ind, data)
             repair_individual_assignments(ind, data)
         best_schedule = max(schedules, key=lambda s: schedule_selection_key(s, data))
 
@@ -2196,15 +2869,16 @@ def generate_timetable():
             sanitize_schedule_after_manual(best_schedule, data)
             repair_individual_assignments(best_schedule, data)
 
-        # If we still missed some required hours, do one more repair attempt.
-        # This keeps `TIMETABLE_POPULATION=1` while improving coverage.
-        analytics_post = compute_schedule_analytics(best_schedule, data)
-        if (analytics_post.get("assignment", {}).get("missing_slot_hours", 0) or 0) > 0:
-            repair_individual_assignments(best_schedule, data)
+        # Up to 4 repair passes before entering GA — stops early if accuracy is 100%
+        for _ in range(4):
             analytics_post = compute_schedule_analytics(best_schedule, data)
+            if (analytics_post.get("assignment", {}).get("missing_slot_hours", 0) or 0) == 0:
+                break
+            repair_individual_assignments(best_schedule, data)
+        analytics_post = compute_schedule_analytics(best_schedule, data)
 
         # Genetic Algorithm Evolution Loop
-        generations = boost_trials + 2 # convert boost trials into GA generations
+        generations = boost_trials + 4 # convert boost trials into GA generations
         schedules_tried_total = pop_size
         
         if generations > 0 and pop_size > 1:
@@ -2221,9 +2895,12 @@ def generate_timetable():
                     p2 = rnd.choice(schedules[:elite_count])
                     child = p1.crossover(p2, data)
                     
-                    if child.mutate(0.04):
+                    # Lower mutation rate = preserve good gene combos from crossover
+                    if child.mutate(0.02):
                         pass # ensure we still repair
                     # Repair missing spots dynamically dropped by mutation or conflicting crossover
+                    repair_individual_assignments(child, data)
+                    # Second repair pass on child for tighter fill
                     repair_individual_assignments(child, data)
                         
                     inject_manual_allocation_classes(child, data, manual_allocations)
@@ -2246,6 +2923,15 @@ def generate_timetable():
                 analytics_post = compute_schedule_analytics(best_schedule, data)
                 if (analytics_post.get("accuracy_percent", 0) or 0) >= target_accuracy and best_schedule.getConflicts() == 0:
                     break
+        
+        # Final aggressive repair on winner to squeeze last missing hours
+        # Run 4 passes — each pass uses fresh randomised slot ordering so can
+        # fill slots that previous passes missed due to ordering bad luck.
+        for _ in range(4):
+            analytics_check = compute_schedule_analytics(best_schedule, data)
+            if (analytics_check.get("assignment", {}).get("missing_slot_hours", 0) or 0) == 0:
+                break
+            repair_individual_assignments(best_schedule, data)
 
         pop_size = schedules_tried_total
 
@@ -2378,8 +3064,6 @@ def download_analytics_pdf():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-
-# Helper functions for data conversion
 def generate_section_data(schedule, section_id, slots):
     day_map = [('Th', 'Thursday'), ('M', 'Monday'), ('T', 'Tuesday'), ('W', 'Wednesday'), ('F', 'Friday')]
     day_order = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
@@ -2420,7 +3104,7 @@ def generate_section_data(schedule, section_id, slots):
     
     return timetable
 
-def generate_section_excel(schedule, section_id, slots):
+def generate_section_excel(schedule, section_id, slots, data=None):
     day_map = [('Th', 'Thursday'), ('M', 'Monday'), ('T', 'Tuesday'), ('W', 'Wednesday'), ('F', 'Friday')]
     day_order = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
     time_order = sorted(
@@ -2429,6 +3113,14 @@ def generate_section_excel(schedule, section_id, slots):
     )
 
     timetable = {time: {day: "" for day in day_order} for time in time_order}
+
+    if data:
+        for slot in slots:
+            sid = slot.getId()
+            if sid in data.getGlobalAllFixedSlots() or data.isSlotBlocked(sid, section_id, "T") or data.isSlotBlocked(sid, section_id, "L"):
+                for prefix, day in day_map:
+                    if sid.startswith(prefix):
+                        timetable[slot.getTime()][day] = "Fixed Slot (Break) / Pre-assigned"
 
     for cls in schedule.getClasses():
         sec_id = cls.getSection().getId()
@@ -2457,7 +3149,7 @@ def generate_section_excel(schedule, section_id, slots):
             slot_time = slot.getTime()
             for prefix, day in day_map:
                 if slot_id.startswith(prefix):
-                    if timetable[slot_time][day]:
+                    if timetable[slot_time][day] and timetable[slot_time][day] != "Fixed Slot (Break) / Pre-assigned":
                         timetable[slot_time][day] += "\n" + content
                     else:
                         timetable[slot_time][day] = content
@@ -2472,13 +3164,22 @@ def generate_section_excel(schedule, section_id, slots):
     excel_buffer.seek(0)
     return excel_buffer
 
-def generate_faculty_excel(schedule, instructor, slots):
+def generate_faculty_excel(schedule, instructor, slots, data=None):
     day_map = [('Th', 'Thursday'), ('M', 'Monday'), ('T', 'Tuesday'), ('W', 'Wednesday'), ('F', 'Friday')]
     day_order = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
     time_order = sorted(set(slot.getTime() for slot in slots),
                         key=lambda t: int(t.split(':')[0]) * 60 + int(t.split(':')[1]))
 
     timetable = {time: {day: "" for day in day_order} for time in time_order}
+
+    if data:
+        for slot in slots:
+            sid = slot.getId()
+            if sid in data.getGlobalAllFixedSlots() or data.isInstructorUnavailable(instructor.getId(), sid):
+                for prefix, day in day_map:
+                    if sid.startswith(prefix):
+                        timetable[slot.getTime()][day] = "Fixed Slot (Break) / Pre-assigned"
+                        break
 
     for cls in schedule.getClasses():
         if cls.getInstructor().getId() != instructor.getId():
@@ -2495,7 +3196,7 @@ def generate_faculty_excel(schedule, instructor, slots):
             slot_time = slot.getTime()
             for prefix, day in day_map:
                 if slot_id.startswith(prefix):
-                    if timetable[slot_time][day]:
+                    if timetable[slot_time][day] and timetable[slot_time][day] != "Fixed Slot (Break) / Pre-assigned":
                         timetable[slot_time][day] += "\n" + content
                     else:
                         timetable[slot_time][day] = content
@@ -2510,13 +3211,22 @@ def generate_faculty_excel(schedule, instructor, slots):
     excel_buffer.seek(0)
     return excel_buffer
 
-def generate_room_excel(schedule, room, slots):
+def generate_room_excel(schedule, room, slots, data=None):
     day_map = [('Th', 'Thursday'), ('M', 'Monday'), ('T', 'Tuesday'), ('W', 'Wednesday'), ('F', 'Friday')]
     day_order = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
     time_order = sorted(set(slot.getTime() for slot in slots),
                         key=lambda t: int(t.split(':')[0]) * 60 + int(t.split(':')[1]))
 
     timetable = {time: {day: "" for day in day_order} for time in time_order}
+
+    if data:
+        for slot in slots:
+            sid = slot.getId()
+            if sid in data.getGlobalAllFixedSlots() or (room.getId() in [r.getId() for r in data.getLabRooms()] and sid in data.getGlobalTheoryFixedSlots()) or (room.getId() in [r.getId() for r in data.getClassrooms()] and sid in data.getGlobalLabFixedSlots()):
+                for prefix, day in day_map:
+                    if sid.startswith(prefix):
+                        timetable[slot.getTime()][day] = "Fixed Slot (Break) / Pre-assigned"
+                        break
 
     for cls in schedule.getClasses():
         if cls.getClassroom().getId() != room.getId():
@@ -2533,7 +3243,7 @@ def generate_room_excel(schedule, room, slots):
             slot_time = slot.getTime()
             for prefix, day in day_map:
                 if slot_id.startswith(prefix):
-                    if timetable[slot_time][day]:
+                    if timetable[slot_time][day] and timetable[slot_time][day] != "Fixed Slot (Break) / Pre-assigned":
                         timetable[slot_time][day] += "\n" + content
                     else:
                         timetable[slot_time][day] = content
@@ -2548,27 +3258,25 @@ def generate_room_excel(schedule, room, slots):
     excel_buffer.seek(0)
     return excel_buffer
 
-
 def build_timetables_zip_buffer(best_schedule, data):
     """Build ZIP bytes for all section, faculty, and room Excel exports."""
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
         for section in data.getSections():
-            excel_buffer = generate_section_excel(best_schedule, section.getId(), data.getSlots())
+            excel_buffer = generate_section_excel(best_schedule, section.getId(), data.getSlots(), data)
             zip_file.writestr(f"{section.getId()}_timetable.xlsx", excel_buffer.getvalue())
         for instructor in data.getInstructors():
-            excel_buffer = generate_faculty_excel(best_schedule, instructor, data.getSlots())
+            excel_buffer = generate_faculty_excel(best_schedule, instructor, data.getSlots(), data)
             zip_file.writestr(f"{instructor.getName().replace(' ', '_')}_timetable.xlsx", excel_buffer.getvalue())
         for room in data.getClassrooms():
-            excel_buffer = generate_room_excel(best_schedule, room, data.getSlots())
+            excel_buffer = generate_room_excel(best_schedule, room, data.getSlots(), data)
             zip_file.writestr(f"Classroom_{room.getId()}_timetable.xlsx", excel_buffer.getvalue())
         for lab in data.getLabRooms():
-            excel_buffer = generate_room_excel(best_schedule, lab, data.getSlots())
+            excel_buffer = generate_room_excel(best_schedule, lab, data.getSlots(), data)
             zip_file.writestr(f"Lab_{lab.getId()}_timetable.xlsx", excel_buffer.getvalue())
     zip_buffer.seek(0)
     return zip_buffer
 
-
 if __name__ == '__main__':
-    # threaded=True avoids blocking other requests while one generation runs
     app.run(debug=True, port=5000, threaded=True)
+
